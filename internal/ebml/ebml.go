@@ -20,8 +20,11 @@ func NewReader(r io.ReadSeeker) *Reader {
 func (r *Reader) Pos() int64 { return r.pos }
 
 func (r *Reader) Seek(pos int64) error {
+	if pos < 0 {
+		return fmt.Errorf("无效的定位偏移 %d", pos)
+	}
 	if _, err := r.r.Seek(pos, io.SeekStart); err != nil {
-		return err
+		return fmt.Errorf("定位到 %d 失败: %w", pos, err)
 	}
 	r.pos = pos
 	return nil
@@ -29,9 +32,13 @@ func (r *Reader) Seek(pos int64) error {
 
 func (r *Reader) Skip(n int64) error {
 	if n < 0 {
-		return fmt.Errorf("negative skip")
+		return fmt.Errorf("无效的跳过长度 %d", n)
 	}
-	return r.Seek(r.pos + n)
+	next := r.pos + n
+	if next < r.pos {
+		return fmt.Errorf("跳过长度溢出")
+	}
+	return r.Seek(next)
 }
 
 func (r *Reader) ReadFull(p []byte) error {
@@ -121,10 +128,19 @@ type Header struct {
 func (h Header) DataStart() int64 { return h.Offset + h.HeaderN }
 
 func (h Header) DataEnd() int64 {
-	if h.Unknown {
+	if h.Unknown || h.Size < 0 {
 		return -1
 	}
-	return h.DataStart() + h.Size
+	start := h.DataStart()
+	end := start + h.Size
+	if end < start {
+		return -1
+	}
+	return end
+}
+
+func (h Header) KnownSize() bool {
+	return !h.Unknown && h.Size >= 0 && h.DataEnd() >= 0
 }
 
 func (r *Reader) ReadHeader() (Header, error) {
@@ -209,18 +225,26 @@ func (r *Reader) ReadBytes(n int64) ([]byte, error) {
 }
 
 func AppendVINTSize(dst []byte, size uint64) []byte {
-	switch {
-	case size < 0x7F:
-		return append(dst, byte(size)|0x80)
-	case size < 0x3FFF:
-		return append(dst, byte(size>>8)|0x40, byte(size))
-	case size < 0x1FFFFF:
-		return append(dst, byte(size>>16)|0x20, byte(size>>8), byte(size))
-	case size < 0x0FFFFFFF:
-		return append(dst, byte(size>>24)|0x10, byte(size>>16), byte(size>>8), byte(size))
-	default:
-		return append(dst, 0x08, byte(size>>24), byte(size>>16), byte(size>>8), byte(size))
+	for width := 1; width <= 8; width++ {
+		max := uint64(1)<<(7*width) - 2 // all-ones is reserved for unknown size
+		if size <= max {
+			return appendVINT(dst, size, width, false)
+		}
 	}
+	return appendVINT(dst, size, 8, false)
+}
+
+func appendVINT(dst []byte, value uint64, width int, keepMarker bool) []byte {
+	buf := make([]byte, width)
+	v := value
+	for i := width - 1; i >= 0; i-- {
+		buf[i] = byte(v)
+		v >>= 8
+	}
+	if !keepMarker {
+		buf[0] |= 1 << (8 - width)
+	}
+	return append(dst, buf...)
 }
 
 func AppendID(dst []byte, id uint32) []byte {

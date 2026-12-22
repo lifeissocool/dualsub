@@ -23,6 +23,31 @@ func TestSuggestPrefersMonoSRTOverASSAndBilingual(t *testing.T) {
 	}
 }
 
+func TestSuggestMarksExistingBilingualTrack(t *testing.T) {
+	tracks := []Track{
+		{Number: 3, Language: "chi", Name: "Simplified Chinese & English", Codec: "S_TEXT/ASS", Text: true, Default: true},
+	}
+	sug := Suggest(tracks, "chs", "eng")
+	if !sug.AlreadyDual || sug.Primary == nil || sug.Primary.Number != 3 {
+		t.Fatalf("%+v", sug)
+	}
+	if sug.Secondary != nil {
+		t.Fatalf("secondary=%v", sug.Secondary)
+	}
+}
+
+func TestSuggestDoesNotTreatOtherPairAsExistingDual(t *testing.T) {
+	tracks := []Track{
+		{Number: 3, Language: "chi", Name: "Simplified Chinese & English", Codec: "S_TEXT/ASS", Text: true},
+		{Number: 4, Language: "chi", Name: "Traditional Chinese", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 5, Language: "eng", Name: "English", Codec: "S_TEXT/UTF8", Text: true},
+	}
+	sug := Suggest(tracks, "cht", "eng")
+	if sug.AlreadyDual {
+		t.Fatal("simplified bilingual track should not satisfy cht+eng")
+	}
+}
+
 func TestASSPayloadToText(t *testing.T) {
 	got := ASSPayloadToText(`1,0,Default,,0,0,0,,{\an8}你好\NHello`)
 	if got != "你好\nHello" {

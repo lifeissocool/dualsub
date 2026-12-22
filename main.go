@@ -48,7 +48,7 @@ func printHelp() {
   dualsub scan  <文件或目录>
   dualsub run   [-r] [-skip] <文件或目录...>
 
-网页端可浏览 NAS 目录、选择文件、查看进度。MKV 使用内置解析，不依赖 ffmpeg。`)
+网页端可浏览 NAS 目录、选择文件、查看进度。扫描和提取字幕使用 ffmpeg / ffprobe。`)
 }
 
 func runServe() {

@@ -19,10 +19,16 @@ type ffFormat struct {
 }
 
 type ffStream struct {
-	Index     int               `json:"index"`
-	CodecType string            `json:"codec_type"`
-	CodecName string            `json:"codec_name"`
-	Tags      map[string]string `json:"tags"`
+	Index       int               `json:"index"`
+	CodecType   string            `json:"codec_type"`
+	CodecName   string            `json:"codec_name"`
+	Tags        map[string]string `json:"tags"`
+	Disposition ffDisposition     `json:"disposition"`
+}
+
+type ffDisposition struct {
+	Default int `json:"default"`
+	Forced  int `json:"forced"`
 }
 
 func parseFFprobeJSON(path string, size int64, raw []byte) (subtitle.ProbeResult, error) {
@@ -34,6 +40,7 @@ func parseFFprobeJSON(path string, size int64, raw []byte) (subtitle.ProbeResult
 		Path:   path,
 		Format: doc.Format.Format,
 		Size:   size,
+		Tracks: []subtitle.Track{},
 	}
 	if d, err := strconv.ParseFloat(doc.Format.Duration, 64); err == nil {
 		res.Duration = d
@@ -42,32 +49,38 @@ func parseFFprobeJSON(path string, size int64, raw []byte) (subtitle.ProbeResult
 		if s.CodecType != "subtitle" {
 			continue
 		}
-		lang := "und"
-		name := ""
-		if s.Tags != nil {
-			if v := s.Tags["language"]; v != "" {
-				lang = strings.ToLower(v)
-			}
-			if v := s.Tags["LANGUAGE"]; v != "" && lang == "und" {
-				lang = strings.ToLower(v)
-			}
-			name = s.Tags["title"]
-			if name == "" {
-				name = s.Tags["TITLE"]
-			}
+		lang := strings.ToLower(tagValue(s.Tags, "language"))
+		if lang == "" {
+			lang = "und"
 		}
-		codec := ffCodecToMKV(s.CodecName)
+		name := tagValue(s.Tags, "title", "handler_name", "name")
 		tr := subtitle.Track{
 			Number:   s.Index,
 			Language: lang,
 			Name:     name,
-			Codec:    codec,
+			Codec:    ffCodecToMKV(s.CodecName),
+			Default:  s.Disposition.Default != 0,
+			Forced:   s.Disposition.Forced != 0,
 			Text:     isTextFF(s.CodecName),
 			Bitmap:   isBitmapFF(s.CodecName),
 		}
 		res.Tracks = append(res.Tracks, tr)
 	}
 	return res, nil
+}
+
+func tagValue(tags map[string]string, keys ...string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	for _, key := range keys {
+		for k, v := range tags {
+			if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
 }
 
 func ffCodecToMKV(name string) string {

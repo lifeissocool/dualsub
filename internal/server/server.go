@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"dualsub/internal/job"
 	"dualsub/internal/media"
@@ -136,31 +138,53 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		}
 		resolved = append(resolved, abs)
 	}
-	files, err := media.CollectVideos(resolved, req.Recursive)
+	files, err := media.CollectVideosContext(r.Context(), resolved, req.Recursive)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	items := make([]scanItem, 0, len(files))
-	for _, f := range files {
-		item := scanItem{Path: f, Name: filepath.Base(f)}
-		probe, err := media.Probe(f)
+
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	writeScanEvent(w, flusher, map[string]any{"type": "start", "total": len(files)})
+
+	for i, f := range files {
+		if r.Context().Err() != nil {
+			return
+		}
+		item := scanItem{Path: f, Name: filepath.Base(f), Tracks: []subtitle.Track{}}
+		probeCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		probe, err := media.ProbeContext(probeCtx, f)
+		cancel()
 		if err != nil {
 			item.Error = err.Error()
-			items = append(items, item)
-			continue
+		} else {
+			item.Size = probe.Size
+			item.Duration = probe.Duration
+			item.Tracks = probe.Tracks
+			item.Suggest = subtitle.Suggest(probe.Tracks, req.PrimaryLang, req.SecondaryLang)
+			item.Output = guessOutput(f, req.PrimaryLang, req.SecondaryLang)
+			if _, err := os.Stat(item.Output); err == nil {
+				item.HasOutput = true
+			}
 		}
-		item.Size = probe.Size
-		item.Duration = probe.Duration
-		item.Tracks = probe.Tracks
-		item.Suggest = subtitle.Suggest(probe.Tracks, req.PrimaryLang, req.SecondaryLang)
-		item.Output = guessOutput(f, req.PrimaryLang, req.SecondaryLang)
-		if _, err := os.Stat(item.Output); err == nil {
-			item.HasOutput = true
-		}
-		items = append(items, item)
+		writeScanEvent(w, flusher, map[string]any{
+			"type":  "file",
+			"index": i + 1,
+			"total": len(files),
+			"file":  item,
+		})
 	}
-	writeJSON(w, map[string]any{"files": items})
+	writeScanEvent(w, flusher, map[string]any{"type": "done", "total": len(files)})
+}
+
+func writeScanEvent(w http.ResponseWriter, flusher http.Flusher, payload map[string]any) {
+	fmt.Fprintf(w, "%s\n", mustJSON(payload))
+	if flusher != nil {
+		flusher.Flush()
+	}
 }
 
 func guessOutput(path, primary, secondary string) string {

@@ -30,6 +30,30 @@ func SampleMKV() []byte {
 	)
 }
 
+// SampleBilingualMKV builds a file that only contains a matching bilingual track.
+func SampleBilingualMKV() []byte {
+	info := concatBytes(
+		elemBytes(idTimestampScale, ebml.AppendUint(nil, 1000000, 3)),
+		elemBytes(idDuration, []byte{0x40, 0xb3, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00}),
+	)
+	tracks := concatBytes(
+		sampleTrack(1, "chi", "Simplified Chinese & English", "S_TEXT/ASS"),
+	)
+	cluster := concatBytes(
+		elemBytes(idClusterTimecode, []byte{0x00}),
+		sampleBlockGroup(1, 1000, 2000, []byte("1,0,Default,,0,0,0,,你好\\NHello")),
+	)
+	segmentBody := concatBytes(
+		elemBytes(idInfo, info),
+		elemBytes(idTracks, tracks),
+		elemBytes(idCluster, cluster),
+	)
+	return concatBytes(
+		elemBytes(idEBML, []byte{}),
+		elemBytes(idSegment, segmentBody),
+	)
+}
+
 func sampleTrack(num int, lang, name, codec string) []byte {
 	body := concatBytes(
 		elemBytes(idTrackNumber, []byte{byte(num)}),

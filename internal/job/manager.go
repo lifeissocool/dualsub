@@ -173,7 +173,7 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			SecondaryLang: req.SecondaryLang,
 			SkipExisting:  req.SkipExisting,
 		}
-		if ov, ok := req.Overrides[path]; ok && ov.Primary > 0 {
+		if ov, ok := req.Overrides[path]; ok && ov.Primary >= 0 {
 			opt.ForceTracks = true
 			opt.PrimaryTrack = ov.Primary
 			opt.SecondaryTrack = ov.Secondary
@@ -190,6 +190,19 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			})
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				m.update(id, func(s *Snapshot) {
+					s.Status = StatusCancelled
+					s.Message = "已取消"
+					for j := range s.Files {
+						if s.Files[j].Status == StatusQueued || s.Files[j].Status == StatusRunning {
+							s.Files[j].Status = StatusCancelled
+							s.Files[j].Message = "已取消"
+						}
+					}
+				})
+				return
+			}
 			m.update(id, func(s *Snapshot) {
 				s.Files[i].Status = StatusError
 				s.Files[i].Error = err.Error()

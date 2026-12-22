@@ -22,10 +22,10 @@ func Suggest(tracks []Track, primaryLang, secondaryLang string) Suggestion {
 	p := pickTrack(tracks, primaryLang, true)
 	s := pickTrack(tracks, secondaryLang, false)
 	sug := Suggestion{Primary: p, Secondary: s}
-	if p != nil && isBilingualName(p.Name) {
+	if p != nil && TrackIsBilingual(*p, primaryLang, secondaryLang) {
 		sug.AlreadyDual = true
 		sug.Secondary = nil
-		sug.Reason = "已找到双语字幕轨，将直接导出为 SRT"
+		sug.Reason = "已有对应语言的双语字幕，无需生成"
 		return sug
 	}
 	if p != nil && s != nil {
@@ -148,9 +148,64 @@ func isBilingualName(name string) bool {
 	if containsAny(n, "双语", "雙語", "bilingual") {
 		return true
 	}
-	hasChi := containsAny(n, "chinese", "中文", "简体", "繁体", "chs", "cht")
+	hasChi := containsAny(n, "chinese", "中文", "简体", "繁体", "簡體", "chs", "cht")
 	hasEng := containsAny(n, "english", "英文", "英语", "eng")
 	return hasChi && hasEng
+}
+
+func TrackIsBilingual(t Track, primaryLang, secondaryLang string) bool {
+	if !t.Text || t.Bitmap {
+		return false
+	}
+	if !isBilingualName(t.Name) {
+		return false
+	}
+	primary := normalizeLang(primaryLang)
+	secondary := normalizeLang(secondaryLang)
+	if primary == "" {
+		primary = "chs"
+	}
+	if secondary == "" {
+		secondary = "eng"
+	}
+	n := strings.ToLower(t.Name)
+	if containsAny(n, "双语", "雙語", "bilingual") {
+		return chineseEnglishPair(primary, secondary)
+	}
+	return nameHasLang(n, primary) && nameHasLang(n, secondary)
+}
+
+func chineseEnglishPair(a, b string) bool {
+	return (isChineseLang(a) && b == "eng") || (isChineseLang(b) && a == "eng")
+}
+
+func isChineseLang(lang string) bool {
+	switch normalizeLang(lang) {
+	case "chs", "cht", "chi":
+		return true
+	}
+	return false
+}
+
+func nameHasLang(name, lang string) bool {
+	switch normalizeLang(lang) {
+	case "chs":
+		if containsAny(name, "繁", "traditional", "cht", "zh-tw", "zh-hk", "繁體", "繁体") &&
+			!containsAny(name, "简", "simplified", "chs", "zh-cn", "简体", "簡體") {
+			return false
+		}
+		return containsAny(name, "chinese", "中文", "简体", "簡體", "chs", "zh-cn", "simplified")
+	case "cht":
+		if containsAny(name, "简", "simplified", "chs", "zh-cn", "简体", "簡體") &&
+			!containsAny(name, "繁", "traditional", "cht", "zh-tw", "zh-hk", "繁體", "繁体") {
+			return false
+		}
+		return containsAny(name, "chinese", "中文", "繁体", "繁體", "cht", "zh-tw", "traditional")
+	case "eng":
+		return containsAny(name, "english", "英文", "英语", "eng")
+	default:
+		return strings.Contains(name, normalizeLang(lang))
+	}
 }
 
 func containsAny(s string, keys ...string) bool {

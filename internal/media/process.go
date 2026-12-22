@@ -4,11 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
-	"dualsub/internal/mkv"
 	"dualsub/internal/subtitle"
 )
 
@@ -42,7 +40,7 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 	if opt.SecondaryLang == "" {
 		opt.SecondaryLang = "eng"
 	}
-	probe, err := Probe(path)
+	probe, err := ProbeContext(ctx, path)
 	if err != nil {
 		return Result{}, err
 	}
@@ -53,6 +51,9 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 	}
 
 	out := outputPath(path, opt, primary, secondary, alreadyDual)
+	if primary != nil && subtitle.TrackIsBilingual(*primary, opt.PrimaryLang, opt.SecondaryLang) && (alreadyDual || secondary == nil) {
+		return Result{Input: path, Output: out, Skipped: true, Message: "已有双语字幕，跳过"}, nil
+	}
 	if opt.SkipExisting {
 		if _, err := os.Stat(out); err == nil {
 			return Result{Input: path, Output: out, Skipped: true, Message: "已存在，跳过"}, nil
@@ -60,50 +61,28 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 	}
 
 	if onProgress != nil {
-		onProgress(FileProgress{Phase: "extract", Total: probe.Size, Message: "正在提取字幕"})
+		onProgress(FileProgress{Phase: "extract", Total: 1000, Message: "正在提取字幕"})
 	}
 
-	var primaryCues, secondaryCues []subtitle.Cue
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".mkv" || ext == ".webm" {
-		nums := []int{primary.Number}
-		if !alreadyDual && secondary != nil {
-			nums = append(nums, secondary.Number)
-		}
-		cues, _, err := mkv.Extract(path, nums, func(read, total int64) {
-			if onProgress != nil {
-				onProgress(FileProgress{Phase: "extract", Read: read, Total: total, Message: "正在提取字幕"})
-			}
-			select {
-			case <-ctx.Done():
-			default:
-			}
-		})
-		if err != nil {
-			return Result{}, err
-		}
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
-		}
-		primaryCues = subtitle.CuesFromTrack(primary.Codec, cues[primary.Number])
-		if !alreadyDual && secondary != nil {
-			secondaryCues = subtitle.CuesFromTrack(secondary.Codec, cues[secondary.Number])
-		}
-	} else {
-		primaryCues, err = extractWithFFmpeg(ctx, path, primary.Number)
-		if err != nil {
-			return Result{}, err
-		}
-		if !alreadyDual && secondary != nil {
-			secondaryCues, err = extractWithFFmpeg(ctx, path, secondary.Number)
-			if err != nil {
-				return Result{}, err
-			}
-		}
+	indexes := []int{primary.Number}
+	if !alreadyDual && secondary != nil {
+		indexes = append(indexes, secondary.Number)
+	}
+	cues, err := extractWithFFmpeg(ctx, path, indexes, probe.Duration, onProgress)
+	if err != nil {
+		return Result{}, err
+	}
+	if ctx.Err() != nil {
+		return Result{}, ctx.Err()
+	}
+	primaryCues := cues[primary.Number]
+	var secondaryCues []subtitle.Cue
+	if !alreadyDual && secondary != nil {
+		secondaryCues = cues[secondary.Number]
 	}
 
 	if onProgress != nil {
-		onProgress(FileProgress{Phase: "merge", Read: probe.Size, Total: probe.Size, Message: "正在生成字幕"})
+		onProgress(FileProgress{Phase: "merge", Read: 1000, Total: 1000, Message: "正在生成字幕"})
 	}
 
 	final := primaryCues
@@ -131,7 +110,7 @@ func resolveTracks(probe subtitle.ProbeResult, opt Options) (*subtitle.Track, *s
 		if !p.Text {
 			return nil, nil, false, fmt.Errorf("主字幕轨不是文本字幕")
 		}
-		if opt.SecondaryTrack == 0 || opt.SecondaryTrack == opt.PrimaryTrack {
+		if opt.SecondaryTrack < 0 || opt.SecondaryTrack == opt.PrimaryTrack {
 			return p, nil, true, nil
 		}
 		s := findTrack(probe.Tracks, opt.SecondaryTrack)
@@ -148,11 +127,17 @@ func resolveTracks(probe subtitle.ProbeResult, opt Options) (*subtitle.Track, *s
 	if sug.Primary == nil {
 		return nil, nil, false, fmt.Errorf("%s", sug.Reason)
 	}
+	if !sug.Primary.Text {
+		return nil, nil, false, fmt.Errorf("主字幕轨不是文本字幕")
+	}
 	if sug.AlreadyDual {
 		return sug.Primary, nil, true, nil
 	}
 	if sug.Secondary == nil {
 		return nil, nil, false, fmt.Errorf("%s", sug.Reason)
+	}
+	if !sug.Secondary.Text {
+		return nil, nil, false, fmt.Errorf("副字幕轨不是文本字幕")
 	}
 	return sug.Primary, sug.Secondary, false, nil
 }
@@ -183,27 +168,14 @@ func outputPath(path string, opt Options, primary, secondary *subtitle.Track, al
 	return base + "." + c1 + "-" + c2 + ".srt"
 }
 
-func extractWithFFmpeg(ctx context.Context, path string, streamIndex int) ([]subtitle.Cue, error) {
-	ffmpeg, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, fmt.Errorf("处理该格式需要系统已安装 ffmpeg")
-	}
-	tmp, err := os.CreateTemp("", "dualsub-*.srt")
-	if err != nil {
-		return nil, err
-	}
-	tmpName := tmp.Name()
-	tmp.Close()
-	defer os.Remove(tmpName)
-
-	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-loglevel", "error", "-i", path, "-map", fmt.Sprintf("0:%d", streamIndex), "-c:s", "srt", "-y", tmpName)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("ffmpeg 提取失败: %s", strings.TrimSpace(string(out)))
-	}
-	return subtitle.LoadSRT(tmpName)
+func CollectVideos(paths []string, recursive bool) ([]string, error) {
+	return CollectVideosContext(context.Background(), paths, recursive)
 }
 
-func CollectVideos(paths []string, recursive bool) ([]string, error) {
+func CollectVideosContext(ctx context.Context, paths []string, recursive bool) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	seen := map[string]bool{}
 	var out []string
 	add := func(p string) {
@@ -214,6 +186,9 @@ func CollectVideos(paths []string, recursive bool) ([]string, error) {
 		out = append(out, p)
 	}
 	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		st, err := os.Stat(p)
 		if err != nil {
 			return nil, err
@@ -226,6 +201,9 @@ func CollectVideos(paths []string, recursive bool) ([]string, error) {
 			err = filepath.WalkDir(p, func(path string, d os.DirEntry, err error) error {
 				if err != nil {
 					return err
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				if !d.IsDir() {
 					add(path)

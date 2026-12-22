@@ -90,6 +90,7 @@ main { padding: 12px 32px 40px; display: grid; gap: 18px; }
 .hidden { display: none; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th.pick, td.pick { width: 36px; padding-right: 0; }
 th { color: var(--muted); font-weight: 600; }
 .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eef2ff; font-size: 12px; }
 .tag.warn { background: #fff4e5; color: var(--warn); }

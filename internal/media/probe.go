@@ -1,15 +1,18 @@
 package media
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
-	"dualsub/internal/mkv"
 	"dualsub/internal/subtitle"
 )
+
+const probeTimeout = 45 * time.Second
 
 var videoExt = map[string]bool{
 	".mkv": true, ".webm": true, ".mp4": true, ".m4v": true, ".mov": true,
@@ -20,28 +23,63 @@ func IsVideo(path string) bool {
 }
 
 func Probe(path string) (subtitle.ProbeResult, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".mkv", ".webm":
-		return mkv.Probe(path)
-	default:
-		return probeWithFFprobe(path)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	return ProbeContext(ctx, path)
 }
 
-func probeWithFFprobe(path string) (subtitle.ProbeResult, error) {
+func ProbeContext(ctx context.Context, path string) (subtitle.ProbeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, probeTimeout)
+		defer cancel()
+	}
+	return probeWithFFprobe(ctx, path)
+}
+
+func probeWithFFprobe(ctx context.Context, path string) (subtitle.ProbeResult, error) {
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
-		return subtitle.ProbeResult{}, fmt.Errorf("处理 %s 需要系统已安装 ffprobe", filepath.Ext(path))
+		return subtitle.ProbeResult{}, fmt.Errorf("扫描字幕轨需要系统已安装 ffprobe")
 	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return subtitle.ProbeResult{}, err
 	}
-	cmd := exec.Command(ffprobe, "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path)
+	cmd := exec.CommandContext(ctx, ffprobe,
+		"-v", "error",
+		"-print_format", "json",
+		"-show_streams",
+		"-show_format",
+		path,
+	)
 	out, err := cmd.Output()
 	if err != nil {
-		return subtitle.ProbeResult{}, fmt.Errorf("ffprobe 失败: %w", err)
+		if ctx.Err() != nil {
+			return subtitle.ProbeResult{}, fmt.Errorf("扫描超时或已取消")
+		}
+		msg := strings.TrimSpace(string(stderrOf(err)))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return subtitle.ProbeResult{}, fmt.Errorf("ffprobe 失败: %s", msg)
 	}
-	return parseFFprobeJSON(path, st.Size(), out)
+	res, err := parseFFprobeJSON(path, st.Size(), out)
+	if err != nil {
+		return subtitle.ProbeResult{}, err
+	}
+	if len(res.Tracks) == 0 {
+		return subtitle.ProbeResult{}, fmt.Errorf("未找到字幕轨")
+	}
+	return res, nil
+}
+
+func stderrOf(err error) []byte {
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.Stderr
+	}
+	return nil
 }
