@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.22-alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/dualsub .
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates ffmpeg tzdata
+COPY --from=build /out/dualsub /usr/local/bin/dualsub
+
+ENV DUALSUB_ADDR=:8787 \
+    DUALSUB_ROOT=/videos \
+    TZ=Asia/Shanghai
+
+EXPOSE 8787
+VOLUME ["/videos"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8787/ >/dev/null || exit 1
+
+ENTRYPOINT ["dualsub"]
+CMD ["serve"]

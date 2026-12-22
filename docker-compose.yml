@@ -1,0 +1,14 @@
+services:
+  dualsub:
+    build: .
+    image: dualsub:latest
+    container_name: dualsub
+    restart: unless-stopped
+    ports:
+      - "${DUALSUB_PORT:-8787}:8787"
+    environment:
+      DUALSUB_ADDR: ":8787"
+      DUALSUB_ROOT: "/videos"
+      TZ: Asia/Shanghai
+    volumes:
+      - "${VIDEOS_DIR:-/videos}:/videos"

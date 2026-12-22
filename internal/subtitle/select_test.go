@@ -1,0 +1,40 @@
+package subtitle
+
+import "testing"
+
+func TestSuggestPrefersMonoSRTOverASSAndBilingual(t *testing.T) {
+	tracks := []Track{
+		{Number: 9, Language: "chi", Name: "Simplified Chinese & English", Codec: "S_TEXT/ASS", Text: true, Default: true},
+		{Number: 10, Language: "chi", Name: "Simplified Chinese & English", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 11, Language: "chi", Name: "Simplified Chinese", Codec: "S_TEXT/ASS", Text: true},
+		{Number: 12, Language: "chi", Name: "Simplified Chinese", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 16, Language: "chi", Name: "Traditional Chinese", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 17, Language: "eng", Name: "English", Codec: "S_TEXT/UTF8", Text: true},
+	}
+	sug := Suggest(tracks, "chs", "eng")
+	if sug.Primary == nil || sug.Primary.Number != 12 {
+		t.Fatalf("primary=%v", sug.Primary)
+	}
+	if sug.Secondary == nil || sug.Secondary.Number != 17 {
+		t.Fatalf("secondary=%v", sug.Secondary)
+	}
+	if sug.AlreadyDual {
+		t.Fatal("should merge monolingual tracks")
+	}
+}
+
+func TestASSPayloadToText(t *testing.T) {
+	got := ASSPayloadToText(`1,0,Default,,0,0,0,,{\an8}你好\NHello`)
+	if got != "你好\nHello" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestMergeByStartTime(t *testing.T) {
+	primary := []Cue{{StartMs: 1000, EndMs: 2000, Text: "你好"}}
+	secondary := []Cue{{StartMs: 1100, EndMs: 2100, Text: "Hello"}}
+	got := Merge(primary, secondary)
+	if len(got) != 1 || got[0].Text != "你好\nHello" {
+		t.Fatalf("%+v", got)
+	}
+}

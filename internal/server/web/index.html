@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>双语字幕工具</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>双语字幕</h1>
+      <p>从 NAS 上的视频中提取并合并字幕，支持目录和单个文件。</p>
+    </div>
+    <div class="top-actions">
+      <label>主字幕
+        <select id="primaryLang">
+          <option value="chs">简体中文</option>
+          <option value="cht">繁体中文</option>
+          <option value="eng">英语</option>
+        </select>
+      </label>
+      <label>副字幕
+        <select id="secondaryLang">
+          <option value="eng">英语</option>
+          <option value="chs">简体中文</option>
+          <option value="cht">繁体中文</option>
+        </select>
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>选择目录或文件</h2>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="recursive" /> 包含子目录</label>
+          <button id="scanBtn" class="primary">扫描字幕轨</button>
+        </div>
+      </div>
+      <div class="pathbar">
+        <button id="upBtn">上级</button>
+        <input id="pathInput" spellcheck="false" />
+        <button id="goBtn">打开</button>
+      </div>
+      <div id="roots" class="roots"></div>
+      <div class="browser">
+        <div id="dirList" class="dir-list"></div>
+        <div class="file-pane">
+          <div class="file-toolbar">
+            <label class="check"><input type="checkbox" id="selectAllVideos" /> 全选当前视频</label>
+            <span id="pickedCount">已选 0 项</span>
+          </div>
+          <div id="fileList" class="file-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>待处理文件</h2>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="skipExisting" checked /> 跳过已生成文件</label>
+          <button id="startBtn" class="primary" disabled>开始处理</button>
+        </div>
+      </div>
+      <div id="scanEmpty" class="empty">先选择目录或文件，再扫描字幕轨。</div>
+      <div id="scanTable" class="scan-table hidden"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>处理进度</h2>
+        <button id="cancelBtn" disabled>取消当前任务</button>
+      </div>
+      <div id="jobBox" class="empty">还没有任务。</div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
