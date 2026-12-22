@@ -33,6 +33,44 @@
   <main>
     <section class="panel">
       <div class="panel-head">
+        <h2>合成字幕样式</h2>
+        <span class="muted">开始处理前可调整，设置会保存在本机浏览器。</span>
+      </div>
+      <div class="style-grid">
+        <label>输出格式
+          <select id="styleFormat">
+            <option value="srt">SRT</option>
+            <option value="ass">ASS（样式更稳定）</option>
+          </select>
+        </label>
+        <label>排列顺序
+          <select id="styleOrder">
+            <option value="primary-first">主字幕在上</option>
+            <option value="secondary-first">副字幕在上</option>
+          </select>
+        </label>
+        <label>字号
+          <input id="styleFontSize" type="number" min="12" max="72" value="22" />
+        </label>
+        <label class="check"><input type="checkbox" id="styleColorEnabled" /> 启用颜色</label>
+        <label>主字幕颜色
+          <input id="stylePrimaryColor" type="color" value="#ffffff" />
+        </label>
+        <label>副字幕颜色
+          <input id="styleSecondaryColor" type="color" value="#ffe08a" />
+        </label>
+        <label class="check"><input type="checkbox" id="stylePrimaryBold" /> 主字幕加粗</label>
+        <label class="check"><input type="checkbox" id="styleSecondaryBold" /> 副字幕加粗</label>
+        <label class="check"><input type="checkbox" id="styleOutline" checked /> ASS 描边</label>
+      </div>
+      <div class="style-preview" id="stylePreview">
+        <div class="preview-line" id="previewPrimary">你好，这是主字幕</div>
+        <div class="preview-line" id="previewSecondary">Hello, this is the secondary line</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
         <h2>选择目录或文件</h2>
         <div class="row">
           <label class="check"><input type="checkbox" id="recursive" /> 包含子目录</label>

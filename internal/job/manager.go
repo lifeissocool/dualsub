@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dualsub/internal/media"
+	"dualsub/internal/subtitle"
 )
 
 type Status string
@@ -45,6 +46,7 @@ type Request struct {
 	SecondaryLang string                   `json:"secondaryLang"`
 	SkipExisting  bool                     `json:"skipExisting"`
 	Overrides     map[string]TrackOverride `json:"overrides"`
+	Style         subtitle.Style           `json:"style"`
 }
 
 type TrackOverride struct {
@@ -172,17 +174,26 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			PrimaryLang:   req.PrimaryLang,
 			SecondaryLang: req.SecondaryLang,
 			SkipExisting:  req.SkipExisting,
+			Style:         req.Style,
 		}
 		if ov, ok := req.Overrides[path]; ok && ov.Primary >= 0 {
 			opt.ForceTracks = true
 			opt.PrimaryTrack = ov.Primary
 			opt.SecondaryTrack = ov.Secondary
 		}
+		var lastProgress time.Time
+		var lastPct float64
 		res, err := media.ProcessFile(ctx, path, opt, func(p media.FileProgress) {
 			progress := 0.0
 			if p.Total > 0 {
 				progress = float64(p.Read) / float64(p.Total)
 			}
+			now := time.Now()
+			if !lastProgress.IsZero() && now.Sub(lastProgress) < 200*time.Millisecond && progress < 1 && progress-lastPct < 0.01 {
+				return
+			}
+			lastProgress = now
+			lastPct = progress
 			m.update(id, func(s *Snapshot) {
 				s.Files[i].Phase = p.Phase
 				s.Files[i].Progress = progress

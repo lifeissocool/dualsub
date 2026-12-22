@@ -105,6 +105,7 @@ type scanReq struct {
 	Recursive     bool     `json:"recursive"`
 	PrimaryLang   string   `json:"primaryLang"`
 	SecondaryLang string   `json:"secondaryLang"`
+	Format        string   `json:"format"`
 }
 
 type scanItem struct {
@@ -165,7 +166,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			item.Duration = probe.Duration
 			item.Tracks = probe.Tracks
 			item.Suggest = subtitle.Suggest(probe.Tracks, req.PrimaryLang, req.SecondaryLang)
-			item.Output = guessOutput(f, req.PrimaryLang, req.SecondaryLang)
+			item.Output = guessOutput(f, req.PrimaryLang, req.SecondaryLang, req.Format)
 			if _, err := os.Stat(item.Output); err == nil {
 				item.HasOutput = true
 			}
@@ -187,9 +188,10 @@ func writeScanEvent(w http.ResponseWriter, flusher http.Flusher, payload map[str
 	}
 }
 
-func guessOutput(path, primary, secondary string) string {
+func guessOutput(path, primary, secondary, format string) string {
 	base := strings.TrimSuffix(path, filepath.Ext(path))
-	return base + "." + subtitle.OutputCode(primary) + "-" + subtitle.OutputCode(secondary) + ".srt"
+	ext := subtitle.Style{Format: format}.Normalize().Extension()
+	return base + "." + subtitle.OutputCode(primary) + "-" + subtitle.OutputCode(secondary) + ext
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {

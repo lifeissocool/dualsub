@@ -17,6 +17,7 @@ type Options struct {
 	SecondaryTrack int
 	SkipExisting   bool
 	ForceTracks    bool
+	Style          subtitle.Style
 }
 
 type FileProgress struct {
@@ -40,6 +41,7 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 	if opt.SecondaryLang == "" {
 		opt.SecondaryLang = "eng"
 	}
+	opt.Style = opt.Style.Normalize()
 	probe, err := ProbeContext(ctx, path)
 	if err != nil {
 		return Result{}, err
@@ -68,7 +70,7 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 	if !alreadyDual && secondary != nil {
 		indexes = append(indexes, secondary.Number)
 	}
-	cues, err := extractWithFFmpeg(ctx, path, indexes, probe.Duration, onProgress)
+	cues, err := extractSubtitles(ctx, path, probe, indexes, onProgress)
 	if err != nil {
 		return Result{}, err
 	}
@@ -85,17 +87,17 @@ func ProcessFile(ctx context.Context, path string, opt Options, onProgress func(
 		onProgress(FileProgress{Phase: "merge", Read: 1000, Total: 1000, Message: "正在生成字幕"})
 	}
 
-	final := primaryCues
+	final := subtitle.StyleSingle(primaryCues)
 	if !alreadyDual {
 		if len(primaryCues) == 0 || len(secondaryCues) == 0 {
 			return Result{}, fmt.Errorf("提取到的字幕为空")
 		}
-		final = subtitle.Merge(primaryCues, secondaryCues)
+		final = subtitle.MergeStyled(primaryCues, secondaryCues, opt.Style)
 	} else if len(primaryCues) == 0 {
 		return Result{}, fmt.Errorf("提取到的字幕为空")
 	}
 
-	if err := subtitle.WriteSRT(out, final); err != nil {
+	if err := subtitle.WriteStyled(out, final, opt.Style); err != nil {
 		return Result{}, err
 	}
 	return Result{Input: path, Output: out, Message: "完成"}, nil
@@ -155,17 +157,18 @@ func outputPath(path string, opt Options, primary, secondary *subtitle.Track, al
 	base := strings.TrimSuffix(path, filepath.Ext(path))
 	c1 := subtitle.OutputCode(opt.PrimaryLang)
 	c2 := subtitle.OutputCode(opt.SecondaryLang)
+	ext := opt.Style.Normalize().Extension()
 	if alreadyDual {
-		return base + "." + c1 + "-" + c2 + ".srt"
+		return base + "." + c1 + "-" + c2 + ext
 	}
-	if opt.ForceTracks {
+	if opt.ForceTracks && secondary != nil {
 		c1 = subtitle.SanitizeFileToken(primary.Language)
 		if c1 == "chi" {
 			c1 = "chs"
 		}
 		c2 = subtitle.SanitizeFileToken(secondary.Language)
 	}
-	return base + "." + c1 + "-" + c2 + ".srt"
+	return base + "." + c1 + "-" + c2 + ext
 }
 
 func CollectVideos(paths []string, recursive bool) ([]string, error) {

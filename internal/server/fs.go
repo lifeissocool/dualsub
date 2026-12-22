@@ -61,7 +61,8 @@ func listDir(path string) ([]Entry, error) {
 			Video: !e.IsDir() && media.IsVideo(full),
 			Size:  info.Size(),
 		}
-		if item.Dir || item.Video || strings.HasSuffix(strings.ToLower(name), ".srt") {
+		lower := strings.ToLower(name)
+		if item.Dir || item.Video || strings.HasSuffix(lower, ".srt") || strings.HasSuffix(lower, ".ass") {
 			out = append(out, item)
 		}
 	}

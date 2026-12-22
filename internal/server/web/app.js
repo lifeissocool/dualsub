@@ -106,6 +106,80 @@ function selectedScanPaths() {
   return [state.path];
 }
 
+const styleKey = "dualsub-style";
+
+function currentStyle() {
+  return {
+    format: $("styleFormat").value,
+    order: $("styleOrder").value,
+    colorEnabled: $("styleColorEnabled").checked,
+    primaryColor: $("stylePrimaryColor").value,
+    secondaryColor: $("styleSecondaryColor").value,
+    fontSize: Number($("styleFontSize").value) || 22,
+    primaryBold: $("stylePrimaryBold").checked,
+    secondaryBold: $("styleSecondaryBold").checked,
+    outline: $("styleOutline").checked,
+  };
+}
+
+function applyStyleToForm(style) {
+  if (!style) return;
+  if (style.format) $("styleFormat").value = style.format;
+  if (style.order) $("styleOrder").value = style.order;
+  $("styleColorEnabled").checked = !!style.colorEnabled;
+  if (style.primaryColor) $("stylePrimaryColor").value = style.primaryColor;
+  if (style.secondaryColor) $("styleSecondaryColor").value = style.secondaryColor;
+  if (style.fontSize) $("styleFontSize").value = style.fontSize;
+  $("stylePrimaryBold").checked = !!style.primaryBold;
+  $("styleSecondaryBold").checked = !!style.secondaryBold;
+  $("styleOutline").checked = style.outline !== false;
+}
+
+function saveStyle() {
+  localStorage.setItem(styleKey, JSON.stringify(currentStyle()));
+}
+
+function renderStylePreview() {
+  const style = currentStyle();
+  const preview = $("stylePreview");
+  const primary = $("previewPrimary");
+  const secondary = $("previewSecondary");
+  const size = Math.max(12, Math.min(72, style.fontSize || 22));
+  preview.style.fontSize = `${Math.round(size * 0.9)}px`;
+  primary.style.color = style.colorEnabled ? style.primaryColor : "#ffffff";
+  secondary.style.color = style.colorEnabled ? style.secondaryColor : "#ffffff";
+  primary.style.fontWeight = style.primaryBold ? "700" : "500";
+  secondary.style.fontWeight = style.secondaryBold ? "700" : "500";
+  primary.style.textShadow = style.outline ? "0 1px 2px rgba(0,0,0,.8)" : "none";
+  secondary.style.textShadow = style.outline ? "0 1px 2px rgba(0,0,0,.8)" : "none";
+  if (style.order === "secondary-first") {
+    preview.appendChild(secondary);
+    preview.appendChild(primary);
+  } else {
+    preview.appendChild(primary);
+    preview.appendChild(secondary);
+  }
+}
+
+function bindStyleControls() {
+  try {
+    applyStyleToForm(JSON.parse(localStorage.getItem(styleKey) || "null"));
+  } catch (_) {}
+  ["styleFormat", "styleOrder", "styleColorEnabled", "stylePrimaryColor", "styleSecondaryColor", "styleFontSize", "stylePrimaryBold", "styleSecondaryBold", "styleOutline"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      saveStyle();
+      renderStylePreview();
+      if (id === "styleFormat") clearScan();
+    });
+    $(id).addEventListener("change", () => {
+      saveStyle();
+      renderStylePreview();
+      if (id === "styleFormat") clearScan();
+    });
+  });
+  renderStylePreview();
+}
+
 function trackLabel(t) {
   const name = t.name || "未命名";
   return `#${t.number} ${t.language} ${t.codec} ${name}`;
@@ -190,6 +264,7 @@ async function scan() {
         recursive: $("recursive").checked,
         primaryLang: $("primaryLang").value,
         secondaryLang: $("secondaryLang").value,
+        format: $("styleFormat").value,
       }),
       signal: ac.signal,
     });
@@ -263,6 +338,7 @@ async function startJob() {
       secondaryLang: $("secondaryLang").value,
       skipExisting: $("skipExisting").checked,
       overrides: collectOverrides(),
+      style: currentStyle(),
     }),
   });
   state.jobId = snap.id;
@@ -332,4 +408,5 @@ $("selectAllScan").onchange = () => {
   renderScan();
 };
 
+bindStyleControls();
 loadRoots().then(listenJobs).catch((err) => alert(err.message));

@@ -1,9 +1,11 @@
 package subtitle
 
 type Cue struct {
-	StartMs int64
-	EndMs   int64
-	Text    string
+	StartMs       int64
+	EndMs         int64
+	Text          string
+	PrimaryText   string
+	SecondaryText string
 }
 
 type Track struct {

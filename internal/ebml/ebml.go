@@ -145,21 +145,108 @@ func (h Header) KnownSize() bool {
 
 func (r *Reader) ReadHeader() (Header, error) {
 	off := r.pos
-	id, err := r.ReadID()
-	if err != nil {
+	var buf [16]byte
+	n, err := r.r.Read(buf[:])
+	if n == 0 {
+		if err == nil {
+			err = io.EOF
+		}
 		return Header{}, err
 	}
-	size, unknown, err := r.ReadSize()
+	id, idW, err := parseVINT(buf[:n], true)
 	if err != nil {
+		_ = r.Seek(off)
+		return Header{}, fmt.Errorf("invalid vint at %d", off)
+	}
+	if idW > 4 {
+		_ = r.Seek(off)
+		return Header{}, fmt.Errorf("element id too wide: %d", idW)
+	}
+	if n < idW+1 {
+		_ = r.Seek(off)
+		return Header{}, io.ErrUnexpectedEOF
+	}
+	sizeVal, sizeW, unknown, err := parseSize(buf[idW:n])
+	if err != nil {
+		_ = r.Seek(off)
+		return Header{}, err
+	}
+	headerN := idW + sizeW
+	if n < headerN {
+		_ = r.Seek(off)
+		return Header{}, io.ErrUnexpectedEOF
+	}
+	if err := r.Seek(off + int64(headerN)); err != nil {
 		return Header{}, err
 	}
 	return Header{
-		ID:      id,
-		Size:    size,
+		ID:      uint32(id),
+		Size:    sizeVal,
 		Unknown: unknown,
 		Offset:  off,
-		HeaderN: r.pos - off,
+		HeaderN: int64(headerN),
 	}, nil
+}
+
+func parseVINT(buf []byte, keepMarker bool) (value uint64, width int, err error) {
+	if len(buf) == 0 {
+		return 0, 0, io.EOF
+	}
+	first := buf[0]
+	width = 1
+	mask := byte(0x80)
+	for width <= 8 && first&mask == 0 {
+		width++
+		mask >>= 1
+	}
+	if width > 8 {
+		return 0, 0, fmt.Errorf("invalid vint")
+	}
+	if len(buf) < width {
+		return 0, 0, io.ErrUnexpectedEOF
+	}
+	value = uint64(first)
+	if !keepMarker {
+		value = uint64(first & (mask - 1))
+	}
+	for i := 1; i < width; i++ {
+		value = (value << 8) | uint64(buf[i])
+	}
+	return value, width, nil
+}
+
+func parseSize(buf []byte) (size int64, width int, unknown bool, err error) {
+	if len(buf) == 0 {
+		return 0, 0, false, io.EOF
+	}
+	first := buf[0]
+	width = 1
+	mask := byte(0x80)
+	for width <= 8 && first&mask == 0 {
+		width++
+		mask >>= 1
+	}
+	if width > 8 {
+		return 0, 0, false, fmt.Errorf("invalid vint")
+	}
+	if len(buf) < width {
+		return 0, 0, false, io.ErrUnexpectedEOF
+	}
+	value := uint64(first & (mask - 1))
+	allOnes := (first & (mask - 1)) == (mask - 1)
+	for i := 1; i < width; i++ {
+		value = (value << 8) | uint64(buf[i])
+		if buf[i] != 0xFF {
+			allOnes = false
+		}
+	}
+	if allOnes {
+		return -1, width, true, nil
+	}
+	if value > math.MaxInt64 {
+		return 0, 0, false, fmt.Errorf("element size overflow")
+	}
+	return int64(value), width, false, nil
 }
 
 func (r *Reader) ReadUint(n int64) (uint64, error) {
