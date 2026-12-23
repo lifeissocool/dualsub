@@ -23,6 +23,13 @@ func TestSuggestPrefersMonoSRTOverASSAndBilingual(t *testing.T) {
 	}
 }
 
+func TestSuggestNoTracks(t *testing.T) {
+	sug := Suggest(nil, "chs", "eng")
+	if sug.Primary != nil || sug.Reason == "" {
+		t.Fatalf("%+v", sug)
+	}
+}
+
 func TestSuggestMarksExistingBilingualTrack(t *testing.T) {
 	tracks := []Track{
 		{Number: 3, Language: "chi", Name: "Simplified Chinese & English", Codec: "S_TEXT/ASS", Text: true, Default: true},

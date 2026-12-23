@@ -19,6 +19,9 @@ func Suggest(tracks []Track, primaryLang, secondaryLang string) Suggestion {
 	if secondaryLang == "" {
 		secondaryLang = "eng"
 	}
+	if len(tracks) == 0 {
+		return Suggestion{Reason: "未找到内封字幕，可搜索在线字幕"}
+	}
 	p := pickTrack(tracks, primaryLang, true)
 	s := pickTrack(tracks, secondaryLang, false)
 	sug := Suggestion{Primary: p, Secondary: s}

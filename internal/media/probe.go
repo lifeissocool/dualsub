@@ -12,6 +12,14 @@ import (
 	"dualsub/internal/subtitle"
 )
 
+func lookFFprobe() (string, error) {
+	return exec.LookPath("ffprobe")
+}
+
+func lookFFmpeg() (string, error) {
+	return exec.LookPath("ffmpeg")
+}
+
 const probeTimeout = 45 * time.Second
 
 var videoExt = map[string]bool{
@@ -41,40 +49,43 @@ func ProbeContext(ctx context.Context, path string) (subtitle.ProbeResult, error
 }
 
 func probeWithFFprobe(ctx context.Context, path string) (subtitle.ProbeResult, error) {
-	ffprobe, err := exec.LookPath("ffprobe")
-	if err != nil {
-		return subtitle.ProbeResult{}, fmt.Errorf("扫描字幕轨需要系统已安装 ffprobe")
-	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return subtitle.ProbeResult{}, err
 	}
-	cmd := exec.CommandContext(ctx, ffprobe,
-		"-v", "error",
-		"-print_format", "json",
-		"-show_streams",
-		"-show_format",
-		path,
-	)
-	out, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return subtitle.ProbeResult{}, fmt.Errorf("扫描超时或已取消")
+	if ffprobe, err := lookFFprobe(); err == nil {
+		cmd := exec.CommandContext(ctx, ffprobe,
+			"-v", "error",
+			"-print_format", "json",
+			"-show_streams",
+			"-show_format",
+			path,
+		)
+		out, err := cmd.Output()
+		if err != nil {
+			if ctx.Err() != nil {
+				return subtitle.ProbeResult{}, fmt.Errorf("扫描超时或已取消")
+			}
+			msg := strings.TrimSpace(string(stderrOf(err)))
+			if msg == "" {
+				msg = err.Error()
+			}
+			return subtitle.ProbeResult{}, fmt.Errorf("ffprobe 失败: %s", msg)
 		}
-		msg := strings.TrimSpace(string(stderrOf(err)))
-		if msg == "" {
-			msg = err.Error()
-		}
-		return subtitle.ProbeResult{}, fmt.Errorf("ffprobe 失败: %s", msg)
+		return parseFFprobeJSON(path, st.Size(), out)
 	}
-	res, err := parseFFprobeJSON(path, st.Size(), out)
+	ffmpeg, err := lookFFmpeg()
 	if err != nil {
-		return subtitle.ProbeResult{}, err
+		return subtitle.ProbeResult{}, fmt.Errorf("扫描字幕轨需要系统已安装 ffprobe 或 ffmpeg")
 	}
-	if len(res.Tracks) == 0 {
-		return subtitle.ProbeResult{}, fmt.Errorf("未找到字幕轨")
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-i", path)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return subtitle.ProbeResult{}, fmt.Errorf("扫描超时或已取消")
 	}
-	return res, nil
+	// ffmpeg -i exits non-zero because no output file is specified; stream info is still on stderr/stdout.
+	_ = err
+	return parseFFmpegInfo(path, st.Size(), string(out)), nil
 }
 
 func stderrOf(err error) []byte {

@@ -4,7 +4,7 @@
 
 ## 工作方式
 
-- **扫描**：统一使用 `ffprobe` 读取字幕轨，带超时，单个文件失败不影响其他文件。
+- **扫描**：优先使用 `ffprobe` 读取字幕轨；没有 `ffprobe` 时回退 `ffmpeg -i`。带超时，单个文件失败不影响其他文件。
 - **提取（MKV / WebM）**：优先用内置稀疏解析，只读取块头和目标字幕，跳过音视频数据，不用把整部影片读完；解析失败时自动回退 `ffmpeg`。
 - **提取（MP4 / M4V / MOV）**：使用 `ffmpeg`。
 - 稀疏解析在 Linux 上会关闭顺序预读，进度按时间节流，减少 NAS 上的无效 I/O 和 CPU 占用。
@@ -21,8 +21,11 @@
 - 已生成的 `*.chs-eng.srt` / `*.chs-eng.ass` 可跳过
 - 处理过程可取消；单个文件失败不影响后续文件
 - 图形字幕（PGS、VobSub 等）无法转成文本字幕
+- 可配置 Assrt、OpenSubtitles、SubDL、射手，按片名或文件哈希搜索在线字幕
+- 支持内封 + 在线、在线 + 在线，以及已是双语的在线字幕
+- 在线字幕可做简单时间轴偏移后再合并
 
-直接运行二进制时，系统需要已安装 `ffmpeg` 和 `ffprobe`。容器镜像已包含这两个工具。
+直接运行二进制时，系统需要已安装 `ffmpeg`。有 `ffprobe` 时扫描会优先用它。容器镜像已包含这两个工具。
 
 ## 合成字幕样式
 
@@ -41,14 +44,29 @@
 
 ## 网页怎么用
 
-1. 打开页面后进入视频目录，可勾选若干文件；不勾选则扫描当前目录。
-2. 需要子目录时勾选「包含子目录」，再点「扫描字幕轨」。
-3. 扫描过程中按钮会显示进度。单个文件读轨失败或超时，会在列表里标出错误，其余文件继续扫描。
-4. 在待处理列表中确认主/副字幕轨，勾选要处理的文件。
-5. 按需要调整「合成字幕样式」，再点「开始处理」。
-6. 输出文件写在视频旁边，例如 `movie.chs-eng.srt` 或 `movie.chs-eng.ass`。
+页面分为「转换合并」和「字幕源配置」。
+
+1. 如需在线字幕，先到「字幕源配置」填写密钥并保存。
+2. 回到「转换合并」，进入视频目录，可勾选若干文件；不勾选则扫描当前目录。
+3. 需要子目录时勾选「包含子目录」，再点「扫描字幕轨」。
+4. 扫描过程中按钮会显示进度。单个文件读轨失败或超时，会在列表里标出错误，其余文件继续扫描。
+5. 在待处理列表中确认主/副字幕轨，勾选要处理的文件。
+6. 按需要打开「输出样式」，再点「开始处理」。
+7. 输出文件写在视频旁边，例如 `movie.chs-eng.srt` 或 `movie.chs-eng.ass`。
 
 切换目录、重新选择文件、更改语言或输出格式后，待处理列表会清空，需要重新扫描。
+
+### 在线字幕
+
+1. 在「字幕源配置」填写 Assrt Token、OpenSubtitles API Key、SubDL API Key，并保存。射手只需开启，按视频哈希匹配。
+2. 扫描后，在对应文件上点「在线字幕」，右侧会打开合并面板。
+3. 可用文件名或自行输入片名搜索。结果会按哈希匹配、季集、语言和下载量排序。
+4. 分别选择主/副字幕来源：内封轨道或某条在线结果。压缩包里有多个字幕时，先预览再选文件。
+5. 如时间轴不准，可填写毫秒偏移，再点「下载并合并」。
+
+没有内封字幕的视频也可以搜索在线字幕后合并。未配置密钥的源会在搜索结果里给出提示，不影响其他已启用的源。
+
+密钥保存在本机配置目录的 `dualsub/online.json`，也可以用环境变量覆盖：`DUALSUB_ASSRT_TOKEN`、`DUALSUB_OPENSUBTITLES_KEY`、`DUALSUB_OPENSUBTITLES_USER`、`DUALSUB_OPENSUBTITLES_PASSWORD`、`DUALSUB_SUBDL_KEY`。
 
 ## 容器方式启动（推荐）
 
@@ -59,7 +77,7 @@ chmod +x scripts/dualsub.sh
 VIDEOS_DIR=/volume1/videos ./scripts/dualsub.sh start
 ```
 
-脚本会构建镜像，并以 `restart: unless-stopped` 在后台运行。默认把宿主机 `/videos` 挂到容器内 `/videos`，端口 `8787`。请把 `VIDEOS_DIR` 改成 NAS 上的实际视频目录。
+脚本会构建镜像，并以 `restart: unless-stopped` 在后台运行。默认把宿主机 `/videos` 挂到容器内 `/videos`，端口 `8787`。字幕源配置会挂到项目目录下的 `config/`，也可以用 `DUALSUB_CONFIG_DIR` 改到 NAS 上的固定路径。请把 `VIDEOS_DIR` 改成 NAS 上的实际视频目录。
 
 ```bash
 ./scripts/dualsub.sh status
@@ -124,5 +142,11 @@ GOOS=linux GOARCH=arm64 go build -o dist/dualsub-linux-arm64 .
 | `DUALSUB_ADDR` | `:8787` | 网页监听地址 |
 | `DUALSUB_ROOT` | `/videos` | 允许浏览的根目录，多个目录用逗号分隔 |
 | `VIDEOS_DIR` | `/videos` | Compose / 启动脚本挂载的宿主机视频目录 |
+| `DUALSUB_CONFIG_DIR` | `./config` | Compose 挂载的字幕源配置目录，对应容器内 `/root/.config/dualsub` |
 | `DUALSUB_PORT` | `8787` | 映射到宿主机的端口 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
+| `DUALSUB_ASSRT_TOKEN` | 空 | Assrt API Token |
+| `DUALSUB_OPENSUBTITLES_KEY` | 空 | OpenSubtitles API Key |
+| `DUALSUB_OPENSUBTITLES_USER` | 空 | OpenSubtitles 用户名，可选 |
+| `DUALSUB_OPENSUBTITLES_PASSWORD` | 空 | OpenSubtitles 密码，可选 |
+| `DUALSUB_SUBDL_KEY` | 空 | SubDL API Key |

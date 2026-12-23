@@ -14,6 +14,7 @@ import (
 
 	"dualsub/internal/job"
 	"dualsub/internal/media"
+	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
 )
 
@@ -21,9 +22,11 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	roots []string
-	jobs  *job.Manager
-	mux   *http.ServeMux
+	roots  []string
+	jobs   *job.Manager
+	mux    *http.ServeMux
+	online *online.Store
+	cands  *candidateStore
 }
 
 func New(roots []string) (*Server, error) {
@@ -49,7 +52,19 @@ func New(roots []string) (*Server, error) {
 		}
 		cleaned = []string{wd}
 	}
-	s := &Server{roots: cleaned, jobs: job.NewManager(), mux: http.NewServeMux()}
+	store, err := online.OpenStore("")
+	if err != nil {
+		return nil, err
+	}
+	jobs := job.NewManager()
+	s := &Server{
+		roots:  cleaned,
+		jobs:   jobs,
+		mux:    http.NewServeMux(),
+		online: store,
+		cands:  newCandidateStore(),
+	}
+	jobs.SetOnline(store.Get, s.cands.lookup)
 	s.routes()
 	return s, nil
 }
@@ -64,6 +79,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/scan", s.handleScan)
 	s.mux.HandleFunc("/api/jobs", s.handleJobs)
 	s.mux.HandleFunc("/api/jobs/", s.handleJobItem)
+	s.mux.HandleFunc("/api/online/config", s.handleOnlineConfig)
+	s.mux.HandleFunc("/api/online/search", s.handleOnlineSearch)
+	s.mux.HandleFunc("/api/online/preview", s.handleOnlinePreview)
 }
 
 func (s *Server) handleRoots(w http.ResponseWriter, r *http.Request) {
@@ -225,6 +243,16 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 				mapped[abs] = v
 			}
 			req.Overrides = mapped
+		}
+		if req.Online != nil {
+			if len(req.Files) != 1 {
+				writeErr(w, 400, fmt.Errorf("在线合并每次只处理一个视频"))
+				return
+			}
+			if req.Online.Primary.Kind == "" {
+				writeErr(w, 400, fmt.Errorf("请选择主字幕"))
+				return
+			}
 		}
 		snap, err := s.jobs.Start(req)
 		if err != nil {

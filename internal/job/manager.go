@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"dualsub/internal/media"
+	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
 )
 
@@ -47,6 +48,12 @@ type Request struct {
 	SkipExisting  bool                     `json:"skipExisting"`
 	Overrides     map[string]TrackOverride `json:"overrides"`
 	Style         subtitle.Style           `json:"style"`
+	Online        *OnlineMerge             `json:"online,omitempty"`
+}
+
+type OnlineMerge struct {
+	Primary   online.Pick `json:"primary"`
+	Secondary online.Pick `json:"secondary"`
 }
 
 type TrackOverride struct {
@@ -55,10 +62,17 @@ type TrackOverride struct {
 }
 
 type Manager struct {
-	mu    sync.Mutex
-	jobs  map[string]*run
-	order []string
-	subs  map[chan Snapshot]struct{}
+	mu        sync.Mutex
+	jobs      map[string]*run
+	order     []string
+	subs      map[chan Snapshot]struct{}
+	onlineCfg func() online.Config
+	lookup    func(provider, id string) (online.Candidate, bool)
+}
+
+func (m *Manager) SetOnline(cfg func() online.Config, lookup func(provider, id string) (online.Candidate, bool)) {
+	m.onlineCfg = cfg
+	m.lookup = lookup
 }
 
 type run struct {
@@ -183,7 +197,7 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 		}
 		var lastProgress time.Time
 		var lastPct float64
-		res, err := media.ProcessFile(ctx, path, opt, func(p media.FileProgress) {
+		progress := func(p media.FileProgress) {
 			progress := 0.0
 			if p.Total > 0 {
 				progress = float64(p.Read) / float64(p.Total)
@@ -199,7 +213,25 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 				s.Files[i].Progress = progress
 				s.Files[i].Message = p.Message
 			})
-		})
+		}
+		var res media.Result
+		var err error
+		if req.Online != nil {
+			cfg := online.Config{}
+			if m.onlineCfg != nil {
+				cfg = m.onlineCfg()
+			}
+			res, err = media.ProcessOnline(ctx, path, media.OnlineOptions{
+				PrimaryLang:   req.PrimaryLang,
+				SecondaryLang: req.SecondaryLang,
+				SkipExisting:  req.SkipExisting,
+				Style:         req.Style,
+				Primary:       req.Online.Primary,
+				Secondary:     req.Online.Secondary,
+			}, cfg, m.lookup, progress)
+		} else {
+			res, err = media.ProcessFile(ctx, path, opt, progress)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				m.update(id, func(s *Snapshot) {

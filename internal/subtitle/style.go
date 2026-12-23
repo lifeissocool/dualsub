@@ -8,15 +8,15 @@ import (
 )
 
 type Style struct {
-	Format          string `json:"format"`
-	Order           string `json:"order"`
-	ColorEnabled    bool   `json:"colorEnabled"`
-	PrimaryColor    string `json:"primaryColor"`
-	SecondaryColor  string `json:"secondaryColor"`
-	FontSize        int    `json:"fontSize"`
-	PrimaryBold     bool   `json:"primaryBold"`
-	SecondaryBold   bool   `json:"secondaryBold"`
-	Outline         bool   `json:"outline"`
+	Format         string `json:"format"`
+	Order          string `json:"order"`
+	ColorEnabled   bool   `json:"colorEnabled"`
+	PrimaryColor   string `json:"primaryColor"`
+	SecondaryColor string `json:"secondaryColor"`
+	FontSize       int    `json:"fontSize"`
+	PrimaryBold    bool   `json:"primaryBold"`
+	SecondaryBold  bool   `json:"secondaryBold"`
+	Outline        bool   `json:"outline"`
 }
 
 var hexColorRe = regexp.MustCompile(`(?i)^#[0-9a-f]{6}$`)

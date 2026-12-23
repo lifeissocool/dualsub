@@ -7,115 +7,275 @@
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>双语字幕</h1>
-      <p>从 NAS 上的视频中提取并合并字幕，支持目录和单个文件。</p>
-    </div>
-    <div class="top-actions">
-      <label>主字幕
-        <select id="primaryLang">
-          <option value="chs">简体中文</option>
-          <option value="cht">繁体中文</option>
-          <option value="eng">英语</option>
-        </select>
-      </label>
-      <label>副字幕
-        <select id="secondaryLang">
-          <option value="eng">英语</option>
-          <option value="chs">简体中文</option>
-          <option value="cht">繁体中文</option>
-        </select>
-      </label>
-    </div>
-  </header>
-
-  <main>
-    <section class="panel">
-      <div class="panel-head">
-        <h2>合成字幕样式</h2>
-        <span class="muted">开始处理前可调整，设置会保存在本机浏览器。</span>
-      </div>
-      <div class="style-grid">
-        <label>输出格式
-          <select id="styleFormat">
-            <option value="srt">SRT</option>
-            <option value="ass">ASS（样式更稳定）</option>
-          </select>
-        </label>
-        <label>排列顺序
-          <select id="styleOrder">
-            <option value="primary-first">主字幕在上</option>
-            <option value="secondary-first">副字幕在上</option>
-          </select>
-        </label>
-        <label>字号
-          <input id="styleFontSize" type="number" min="12" max="72" value="22" />
-        </label>
-        <label class="check"><input type="checkbox" id="styleColorEnabled" /> 启用颜色</label>
-        <label>主字幕颜色
-          <input id="stylePrimaryColor" type="color" value="#ffffff" />
-        </label>
-        <label>副字幕颜色
-          <input id="styleSecondaryColor" type="color" value="#ffe08a" />
-        </label>
-        <label class="check"><input type="checkbox" id="stylePrimaryBold" /> 主字幕加粗</label>
-        <label class="check"><input type="checkbox" id="styleSecondaryBold" /> 副字幕加粗</label>
-        <label class="check"><input type="checkbox" id="styleOutline" checked /> ASS 描边</label>
-      </div>
-      <div class="style-preview" id="stylePreview">
-        <div class="preview-line" id="previewPrimary">你好，这是主字幕</div>
-        <div class="preview-line" id="previewSecondary">Hello, this is the secondary line</div>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>选择目录或文件</h2>
-        <div class="row">
-          <label class="check"><input type="checkbox" id="recursive" /> 包含子目录</label>
-          <button id="scanBtn" class="primary">扫描字幕轨</button>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">双</div>
+        <div>
+          <strong>双语字幕</strong>
+          <span>NAS 字幕合并</span>
         </div>
       </div>
-      <div class="pathbar">
-        <button id="upBtn">上级</button>
-        <input id="pathInput" spellcheck="false" />
-        <button id="goBtn">打开</button>
-      </div>
-      <div id="roots" class="roots"></div>
-      <div class="browser">
-        <div id="dirList" class="dir-list"></div>
-        <div class="file-pane">
-          <div class="file-toolbar">
-            <label class="check"><input type="checkbox" id="selectAllVideos" /> 全选当前视频</label>
-            <span id="pickedCount">已选 0 项</span>
+      <nav class="nav">
+        <button class="nav-btn active" data-page="work">转换合并</button>
+        <button class="nav-btn" data-page="settings">字幕源配置</button>
+      </nav>
+      <div class="sidebar-foot muted">先配好字幕源，再回到转换页处理影片。</div>
+    </aside>
+
+    <div class="workspace">
+      <section id="page-work" class="page">
+        <header class="page-head">
+          <div>
+            <h1>转换合并</h1>
+            <p>浏览视频、扫描内封字幕，或搜索在线字幕后生成双语文件。</p>
           </div>
-          <div id="fileList" class="file-list"></div>
+          <div class="head-actions">
+            <label>主字幕
+              <select id="primaryLang">
+                <option value="chs">简体中文</option>
+                <option value="cht">繁体中文</option>
+                <option value="eng">英语</option>
+              </select>
+            </label>
+            <label>副字幕
+              <select id="secondaryLang">
+                <option value="eng">英语</option>
+                <option value="chs">简体中文</option>
+                <option value="cht">繁体中文</option>
+              </select>
+            </label>
+            <button id="toggleStyleBtn" class="ghost">输出样式</button>
+          </div>
+        </header>
+
+        <div id="stylePanel" class="card hidden">
+          <div class="card-head">
+            <h2>合成字幕样式</h2>
+            <span class="muted">设置会保存在本机浏览器。</span>
+          </div>
+          <div class="style-grid">
+            <label>输出格式
+              <select id="styleFormat">
+                <option value="srt">SRT</option>
+                <option value="ass">ASS（样式更稳定）</option>
+              </select>
+            </label>
+            <label>排列顺序
+              <select id="styleOrder">
+                <option value="primary-first">主字幕在上</option>
+                <option value="secondary-first">副字幕在上</option>
+              </select>
+            </label>
+            <label>字号
+              <input id="styleFontSize" type="number" min="12" max="72" value="22" />
+            </label>
+            <label>主字幕颜色
+              <input id="stylePrimaryColor" type="color" value="#ffffff" />
+            </label>
+            <label>副字幕颜色
+              <input id="styleSecondaryColor" type="color" value="#ffe08a" />
+            </label>
+          </div>
+          <div class="style-toggles">
+            <label class="check"><input type="checkbox" id="styleColorEnabled" /> 启用颜色</label>
+            <label class="check"><input type="checkbox" id="stylePrimaryBold" /> 主字幕加粗</label>
+            <label class="check"><input type="checkbox" id="styleSecondaryBold" /> 副字幕加粗</label>
+            <label class="check"><input type="checkbox" id="styleOutline" checked /> ASS 描边</label>
+          </div>
+          <div class="style-preview" id="stylePreview">
+            <div class="preview-line" id="previewPrimary">你好，这是主字幕</div>
+            <div class="preview-line" id="previewSecondary">Hello, this is the secondary line</div>
+          </div>
+        </div>
+
+        <div class="work-grid">
+          <section class="card browser-card">
+            <div class="card-head">
+              <div>
+                <h2>选择影片</h2>
+                <p class="muted">勾选文件后扫描；不勾选则扫描当前目录。</p>
+              </div>
+              <div class="row">
+                <label class="check"><input type="checkbox" id="recursive" /> 包含子目录</label>
+                <button id="scanBtn" class="primary">扫描字幕轨</button>
+              </div>
+            </div>
+            <div class="pathbar">
+              <button id="upBtn">上级</button>
+              <input id="pathInput" spellcheck="false" />
+              <button id="goBtn">打开</button>
+            </div>
+            <div id="roots" class="roots"></div>
+            <div class="browser">
+              <div id="dirList" class="dir-list"></div>
+              <div class="file-pane">
+                <div class="file-toolbar">
+                  <label class="check"><input type="checkbox" id="selectAllVideos" /> 全选当前视频</label>
+                  <span id="pickedCount" class="muted">已选 0 项</span>
+                </div>
+                <div id="fileList" class="file-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card result-card">
+            <div class="card-head">
+              <div>
+                <h2>待处理文件</h2>
+                <p class="muted">可改内封轨道，或点「在线字幕」单独匹配。</p>
+              </div>
+              <div class="row">
+                <label class="check"><input type="checkbox" id="selectAllScan" disabled /> 全选</label>
+                <label class="check"><input type="checkbox" id="skipExisting" checked /> 跳过已生成</label>
+                <button id="startBtn" class="primary" disabled>开始处理</button>
+              </div>
+            </div>
+            <div id="scanEmpty" class="empty">先选择目录或文件，再扫描字幕轨。</div>
+            <div id="scanTable" class="scan-table hidden"></div>
+          </section>
+        </div>
+
+        <section class="card job-card">
+          <div class="card-head">
+            <h2>处理进度</h2>
+            <button id="cancelBtn" class="ghost" disabled>取消当前任务</button>
+          </div>
+          <div id="jobBox" class="empty">还没有任务。</div>
+        </section>
+      </section>
+
+      <section id="page-settings" class="page hidden">
+        <header class="page-head">
+          <div>
+            <h1>字幕源配置</h1>
+            <p>密钥只保存在本机。配好后即可在转换页搜索在线字幕。</p>
+          </div>
+          <button id="saveOnlineCfg" class="primary">保存配置</button>
+        </header>
+        <div id="onlineCfgStatus" class="status-bar">正在读取配置...</div>
+        <div class="provider-grid">
+          <article class="provider-card">
+            <div class="provider-head">
+              <div>
+                <h2>Assrt</h2>
+                <p class="muted">中文字幕检索，需要 Token。</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="enableAssrt" checked /> 启用</label>
+            </div>
+            <label>Token
+              <input id="assrtToken" type="password" autocomplete="off" placeholder="未配置" />
+            </label>
+          </article>
+          <article class="provider-card">
+            <div class="provider-head">
+              <div>
+                <h2>OpenSubtitles</h2>
+                <p class="muted">支持片名和文件哈希，下载需要 API Key。</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="enableOpensubtitles" checked /> 启用</label>
+            </div>
+            <label>API Key
+              <input id="opensubtitlesKey" type="password" autocomplete="off" placeholder="未配置" />
+            </label>
+            <label>用户名（可选）
+              <input id="opensubtitlesUser" autocomplete="off" />
+            </label>
+            <label>密码（可选）
+              <input id="opensubtitlesPassword" type="password" autocomplete="off" />
+            </label>
+          </article>
+          <article class="provider-card">
+            <div class="provider-head">
+              <div>
+                <h2>SubDL</h2>
+                <p class="muted">多语言字幕，需要 API Key。</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="enableSubdl" checked /> 启用</label>
+            </div>
+            <label>API Key
+              <input id="subdlKey" type="password" autocomplete="off" placeholder="未配置" />
+            </label>
+          </article>
+          <article class="provider-card">
+            <div class="provider-head">
+              <div>
+                <h2>射手</h2>
+                <p class="muted">按视频哈希精确匹配，无需密钥。</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="enableShooter" checked /> 启用</label>
+            </div>
+            <p class="muted">适合文件完整、发行版固定的影片。搜不到时改用片名搜索其他源。</p>
+          </article>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="onlineMask" class="drawer-mask hidden"></div>
+  <aside id="onlinePanel" class="drawer hidden">
+    <div class="drawer-head">
+      <div>
+        <h2>在线字幕合并</h2>
+        <p class="muted" id="onlineFileHint">先在待处理列表里选择一个文件。</p>
+      </div>
+      <button id="closeOnlineBtn" class="ghost">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <div class="search-bar">
+        <input id="onlineQuery" spellcheck="false" placeholder="可改成片名后再搜" />
+        <button id="onlineSearchBtn" class="primary">搜索字幕</button>
+      </div>
+      <div id="onlineParsed" class="muted"></div>
+      <div id="onlineWarnings" class="warn-text"></div>
+      <div id="onlineResults" class="scan-table hidden"></div>
+      <div class="pick-grid">
+        <div class="pick-card">
+          <h3>主字幕</h3>
+          <label>来源
+            <select id="onlinePrimaryKind">
+              <option value="embedded">内封字幕轨</option>
+              <option value="online">在线字幕</option>
+            </select>
+          </label>
+          <label>轨道 / 结果
+            <select id="onlinePrimaryPick"></select>
+          </label>
+          <label>压缩包内文件
+            <select id="onlinePrimaryFile"><option value="">自动选择</option></select>
+          </label>
+          <label>偏移(ms)
+            <input id="onlinePrimaryOffset" type="number" value="0" />
+          </label>
+        </div>
+        <div class="pick-card">
+          <h3>副字幕</h3>
+          <label>来源
+            <select id="onlineSecondaryKind">
+              <option value="embedded">内封字幕轨</option>
+              <option value="online">在线字幕</option>
+              <option value="none">不合并，仅导出主字幕</option>
+            </select>
+          </label>
+          <label>轨道 / 结果
+            <select id="onlineSecondaryPick"></select>
+          </label>
+          <label>压缩包内文件
+            <select id="onlineSecondaryFile"><option value="">自动选择</option></select>
+          </label>
+          <label>偏移(ms)
+            <input id="onlineSecondaryOffset" type="number" value="0" />
+          </label>
         </div>
       </div>
-    </section>
+    </div>
+    <div class="drawer-foot">
+      <span class="muted">支持内封+在线、在线+在线，以及已是双语的在线字幕。</span>
+      <button id="onlineMergeBtn" class="primary" disabled>下载并合并</button>
+    </div>
+  </aside>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>待处理文件</h2>
-        <div class="row">
-          <label class="check"><input type="checkbox" id="selectAllScan" disabled /> 全选待处理</label>
-          <label class="check"><input type="checkbox" id="skipExisting" checked /> 跳过已生成文件</label>
-          <button id="startBtn" class="primary" disabled>开始处理</button>
-        </div>
-      </div>
-      <div id="scanEmpty" class="empty">先选择目录或文件，再扫描字幕轨。</div>
-      <div id="scanTable" class="scan-table hidden"></div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>处理进度</h2>
-        <button id="cancelBtn" disabled>取消当前任务</button>
-      </div>
-      <div id="jobBox" class="empty">还没有任务。</div>
-    </section>
-  </main>
+  <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
 </body>
 </html>
