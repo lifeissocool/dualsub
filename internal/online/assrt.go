@@ -1,13 +1,20 @@
 package online
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 )
+
+var assrtHosts = []string{"https://api.assrt.net", "https://api.makedie.me"}
 
 type assrtSearchResp struct {
 	Status int `json:"status"`
@@ -24,16 +31,54 @@ type assrtDetailResp struct {
 	} `json:"sub"`
 }
 
+type flexInt int
+
+func (v *flexInt) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" || string(b) == `""` {
+		*v = 0
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*v = 0
+			return nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return err
+		}
+		*v = flexInt(n)
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*v = flexInt(n)
+	return nil
+}
+
 type assrtSub struct {
-	ID          int    `json:"id"`
-	NativeName  string `json:"native_name"`
-	VideoName   string `json:"videoname"`
-	Subtype     string `json:"subtype"`
-	ReleaseSite string `json:"release_site"`
-	DownCount   int    `json:"down_count"`
-	VoteScore   int    `json:"vote_score"`
-	URL         string `json:"url"`
-	FileName    string `json:"filename"`
+	ID          flexInt `json:"id"`
+	FileID      string  `json:"fileid"`
+	NativeName  string  `json:"native_name"`
+	VideoName   string  `json:"videoname"`
+	Title       string  `json:"m_title"`
+	Subtype     string  `json:"subtype"`
+	MSubtype    string  `json:"m_subtype"`
+	ReleaseSite string  `json:"release_site"`
+	MRelease    string  `json:"m_rl_name"`
+	DownCount   flexInt `json:"down_count"`
+	VoteScore   flexInt `json:"vote_score"`
+	URL         string  `json:"url"`
+	FileName    string  `json:"filename"`
+	MLang       string  `json:"m_lang"`
 	Lang        struct {
 		Desc     string          `json:"desc"`
 		LangList map[string]bool `json:"langlist"`
@@ -44,19 +89,47 @@ type assrtSub struct {
 	} `json:"filelist"`
 }
 
+func (s assrtSub) id() string {
+	if s.ID > 0 {
+		return strconv.Itoa(int(s.ID))
+	}
+	return strings.TrimSpace(s.FileID)
+}
+
+func (s assrtSub) title() string {
+	return firstNonEmpty(s.NativeName, s.Title, s.VideoName)
+}
+
+func (s assrtSub) format() string {
+	if s.MSubtype != "" {
+		return s.MSubtype
+	}
+	return s.Subtype
+}
+
+func (s assrtSub) language() string {
+	if s.Lang.Desc != "" {
+		return s.Lang.Desc
+	}
+	return strings.ReplaceAll(s.MLang, "&nbsp;", " ")
+}
+
+func (s assrtSub) bilingual() bool {
+	lang := s.language()
+	return strings.Contains(lang, "双语") || s.Lang.LangList["langdou"] || strings.Contains(s.MLang, "双语")
+}
+
 func searchAssrt(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidate, error) {
 	if cfg.AssrtToken == "" {
 		return nil, fmt.Errorf("未配置 Assrt Token")
 	}
 	q := parsed.Query
 	if len([]rune(q)) < 3 {
-		q = parsed.Raw
+		q = firstNonEmpty(parsed.FileName, parsed.Raw)
 	}
-	u := "https://api.assrt.net/v1/sub/search?token=" + url.QueryEscape(cfg.AssrtToken) +
-		"&q=" + url.QueryEscape(q) + "&cnt=15&no_muxer=1"
-	req, _ := http.NewRequest(http.MethodGet, u, nil)
+	path := "/v1/sub/search?q=" + url.QueryEscape(q) + "&cnt=15&no_muxer=1"
 	var resp assrtSearchResp
-	if err := doJSON(ctx, req, &resp); err != nil {
+	if err := assrtJSON(ctx, cfg.AssrtToken, path, &resp); err != nil {
 		return nil, err
 	}
 	if resp.Status != 0 {
@@ -64,29 +137,28 @@ func searchAssrt(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidat
 	}
 	out := make([]Candidate, 0, len(resp.Sub.Subs))
 	for _, s := range resp.Sub.Subs {
-		if isBitmapSubtype(s.Subtype) {
+		id := s.id()
+		if id == "" || isBitmapSubtype(s.format()) || isBitmapSubtype(s.Subtype) {
 			continue
 		}
-		lang := s.Lang.Desc
 		out = append(out, Candidate{
 			Provider:  "assrt",
-			ID:        strconv.Itoa(s.ID),
-			Title:     firstNonEmpty(s.NativeName, s.VideoName),
-			Release:   firstNonEmpty(s.VideoName, s.ReleaseSite),
-			Language:  lang,
-			Format:    s.Subtype,
-			Downloads: s.DownCount,
-			Bilingual: strings.Contains(lang, "双语") || s.Lang.LangList["langdou"],
+			ID:        id,
+			Title:     s.title(),
+			Release:   firstNonEmpty(s.VideoName, s.ReleaseSite, s.MRelease),
+			Language:  s.language(),
+			Format:    s.format(),
+			Downloads: int(s.DownCount),
+			Bilingual: s.bilingual(),
 		})
 	}
 	return out, nil
 }
 
 func downloadAssrt(ctx context.Context, cfg Config, id string) ([]byte, string, error) {
-	u := "https://api.assrt.net/v1/sub/detail?token=" + url.QueryEscape(cfg.AssrtToken) + "&id=" + url.QueryEscape(id)
-	req, _ := http.NewRequest(http.MethodGet, u, nil)
+	path := "/v1/sub/detail?id=" + url.QueryEscape(id)
 	var resp assrtDetailResp
-	if err := doJSON(ctx, req, &resp); err != nil {
+	if err := assrtJSON(ctx, cfg.AssrtToken, path, &resp); err != nil {
 		return nil, "", err
 	}
 	if resp.Status != 0 || len(resp.Sub.Subs) == 0 {
@@ -108,6 +180,57 @@ func downloadAssrt(ctx context.Context, cfg Config, id string) ([]byte, string, 
 		return nil, "", fmt.Errorf("Assrt 没有可用下载地址")
 	}
 	return downloadBytes(ctx, sub.URL, nil)
+}
+
+func assrtJSON(ctx context.Context, token, path string, dest any) error {
+	var last error
+	for _, host := range assrtHosts {
+		for attempt := 0; attempt < 2; attempt++ {
+			req, err := http.NewRequest(http.MethodGet, host+path, nil)
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			err = doJSON(ctx, req, dest)
+			if err == nil {
+				return nil
+			}
+			last = redactSecret(err, token)
+			if !transientNetErr(err) {
+				break
+			}
+		}
+	}
+	if last == nil {
+		return fmt.Errorf("Assrt 请求失败")
+	}
+	return last
+}
+
+func transientNetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "eof") || strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe") || strings.Contains(msg, "timeout") {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func redactSecret(err error, secret string) error {
+	if err == nil || secret == "" {
+		return err
+	}
+	msg := strings.ReplaceAll(err.Error(), secret, "****")
+	if msg == err.Error() {
+		return err
+	}
+	return fmt.Errorf("%s", msg)
 }
 
 func isBitmapSubtype(s string) bool {

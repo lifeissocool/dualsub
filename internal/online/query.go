@@ -3,6 +3,7 @@ package online
 import (
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -77,15 +78,9 @@ func pad2(n int) string {
 func langCodes(primary, secondary string) []string {
 	out := []string{}
 	add := func(v string) {
-		v = strings.ToLower(strings.TrimSpace(v))
+		v = langFamily(v)
 		if v == "" {
 			return
-		}
-		switch v {
-		case "chs", "cht", "chi", "zh":
-			v = "zh"
-		case "eng", "en":
-			v = "en"
 		}
 		for _, e := range out {
 			if e == v {
@@ -97,7 +92,109 @@ func langCodes(primary, secondary string) []string {
 	add(primary)
 	add(secondary)
 	if len(out) == 0 {
-		return []string{"zh", "en"}
+		return []string{"zh-cn", "en"}
 	}
 	return out
+}
+
+func splitLangs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return langCodes("chs", "eng")
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) == 1 {
+		return langCodes(parts[0], "")
+	}
+	return langCodes(parts[0], parts[1])
+}
+
+func langFamily(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	v = strings.ReplaceAll(v, "_", "-")
+	switch v {
+	case "":
+		return ""
+	case "chs", "chi", "zh", "zh-cn", "zh-hans", "zho", "chinese", "chinese simplified", "简体", "简体中文":
+		return "zh-cn"
+	case "cht", "zh-tw", "zh-hant", "zh-bg", "chinese traditional", "繁体", "繁体中文":
+		return "zh-tw"
+	case "ze", "chinese bilingual":
+		return "ze"
+	case "eng", "en", "english":
+		return "en"
+	}
+	if strings.Contains(v, "zh-cn") || strings.Contains(v, "chs") || strings.Contains(v, "简") {
+		return "zh-cn"
+	}
+	if strings.Contains(v, "zh-tw") || strings.Contains(v, "cht") || strings.Contains(v, "繁") || strings.Contains(v, "zh-bg") {
+		return "zh-tw"
+	}
+	if strings.Contains(v, "中") || strings.Contains(v, "chinese") {
+		return "zh-cn"
+	}
+	if v == "en" || strings.HasPrefix(v, "en-") || strings.Contains(v, "english") {
+		return "en"
+	}
+	return v
+}
+
+func languageMatches(got, want string) bool {
+	g, w := langFamily(got), langFamily(want)
+	if g == "" || w == "" {
+		return false
+	}
+	if g == w {
+		return true
+	}
+	if g == "ze" && (w == "zh-cn" || w == "zh-tw") {
+		return true
+	}
+	return false
+}
+
+func osSearchLanguages(raw string) string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, fam := range splitLangs(raw) {
+		code := fam
+		switch fam {
+		case "zh-cn", "zh-tw", "en", "ze":
+			code = fam
+		}
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+func subdlSearchLanguages(raw string) string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, fam := range splitLangs(raw) {
+		code := ""
+		switch fam {
+		case "zh-cn":
+			code = "ZH"
+		case "zh-tw":
+			code = "ZH_BG"
+		case "en":
+			code = "EN"
+		case "ze":
+			code = "ZH"
+		default:
+			if fam != "" {
+				code = strings.ToUpper(fam)
+			}
+		}
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	return strings.Join(out, ",")
 }

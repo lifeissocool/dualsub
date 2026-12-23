@@ -34,3 +34,24 @@ func TestParseNameMovieAndTV(t *testing.T) {
 		t.Fatalf("query=%q", release.Query)
 	}
 }
+
+func TestProviderLanguageCodes(t *testing.T) {
+	if got := osSearchLanguages("chs,eng"); got != "en,zh-cn" {
+		t.Fatalf("opensubtitles languages=%q", got)
+	}
+	if got := osSearchLanguages("cht,eng"); got != "en,zh-tw" {
+		t.Fatalf("opensubtitles traditional=%q", got)
+	}
+	if got := subdlSearchLanguages("chs,eng"); got != "ZH,EN" {
+		t.Fatalf("subdl languages=%q", got)
+	}
+	if got := subdlSearchLanguages("cht,eng"); got != "ZH_BG,EN" {
+		t.Fatalf("subdl traditional=%q", got)
+	}
+	if !languageMatches("zh-cn", "chs") || !languageMatches("EN", "eng") || !languageMatches("ZH_BG", "cht") {
+		t.Fatal("language match failed")
+	}
+	if languageMatches("en", "chs") {
+		t.Fatal("english should not match chinese")
+	}
+}

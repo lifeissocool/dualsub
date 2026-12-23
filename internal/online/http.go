@@ -27,6 +27,11 @@ func doJSON(ctx context.Context, req *http.Request, dest any) error {
 }
 
 func doBytes(ctx context.Context, req *http.Request) ([]byte, error) {
+	body, _, err := doBytesStatus(ctx, req)
+	return body, err
+}
+
+func doBytesStatus(ctx context.Context, req *http.Request) ([]byte, int, error) {
 	req = req.WithContext(ctx)
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", userAgent)
@@ -36,17 +41,20 @@ func doBytes(ctx context.Context, req *http.Request) ([]byte, error) {
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
-		return nil, err
+		return nil, res.StatusCode, err
+	}
+	if res.StatusCode == 509 {
+		return body, res.StatusCode, fmt.Errorf("请求过于频繁，请稍后再试")
 	}
 	if res.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d: %s", res.StatusCode, trimBody(body))
+		return body, res.StatusCode, fmt.Errorf("HTTP %d: %s", res.StatusCode, trimBody(body))
 	}
-	return body, nil
+	return body, res.StatusCode, nil
 }
 
 func downloadBytes(ctx context.Context, rawURL string, headers map[string]string) ([]byte, string, error) {

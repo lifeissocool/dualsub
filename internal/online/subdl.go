@@ -13,44 +13,24 @@ type subdlResp struct {
 	Status    bool   `json:"status"`
 	Error     string `json:"error"`
 	Subtitles []struct {
-		Name        string `json:"name"`
-		ReleaseName string `json:"release_name"`
-		Lang        string `json:"lang"`
-		Language    string `json:"language"`
-		URL         string `json:"url"`
-		HI          bool   `json:"hi"`
-		FPS         string `json:"fps"`
-		Season      int    `json:"season"`
-		Episode     int    `json:"episode"`
-		NID         string `json:"n_id"`
+		Name        string    `json:"name"`
+		ReleaseName string    `json:"release_name"`
+		Lang        string    `json:"lang"`
+		Language    string    `json:"language"`
+		URL         string    `json:"url"`
+		HI          bool      `json:"hi"`
+		FPS         flexFloat `json:"fps"`
+		Season      flexInt   `json:"season"`
+		Episode     flexInt   `json:"episode"`
+		NID         string    `json:"n_id"`
 	} `json:"subtitles"`
 }
 
-func searchSubdl(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidate, error) {
+func searchSubdl(ctx context.Context, cfg Config, parsed ParsedName, languages string) ([]Candidate, error) {
 	if cfg.SubdlKey == "" {
 		return nil, fmt.Errorf("未配置 SubDL API Key")
 	}
-	q := url.Values{}
-	q.Set("api_key", cfg.SubdlKey)
-	q.Set("film_name", parsed.Query)
-	if parsed.FileName != "" {
-		q.Set("file_name", parsed.FileName)
-	}
-	if parsed.TV {
-		q.Set("type", "tv")
-		if parsed.Season > 0 {
-			q.Set("season_number", strconv.Itoa(parsed.Season))
-		}
-		if parsed.Episode > 0 {
-			q.Set("episode_number", strconv.Itoa(parsed.Episode))
-		}
-	} else {
-		q.Set("type", "movie")
-	}
-	if parsed.Year > 0 {
-		q.Set("year", strconv.Itoa(parsed.Year))
-	}
-	q.Set("subs_per_page", "15")
+	q := subdlSearchQuery(cfg.SubdlKey, parsed, languages)
 	req, _ := http.NewRequest(http.MethodGet, "https://api.subdl.com/api/v1/subtitles?"+q.Encode(), nil)
 	var resp subdlResp
 	if err := doJSON(ctx, req, &resp); err != nil {
@@ -68,7 +48,6 @@ func searchSubdl(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidat
 		if id == "" {
 			id = strconv.Itoa(i)
 		}
-		fps, _ := strconv.ParseFloat(s.FPS, 64)
 		lang := firstNonEmpty(s.Language, s.Lang)
 		out = append(out, Candidate{
 			Provider:    "subdl",
@@ -77,14 +56,44 @@ func searchSubdl(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidat
 			Release:     s.ReleaseName,
 			Language:    lang,
 			Format:      "zip",
-			FPS:         fps,
-			Season:      s.Season,
-			Episode:     s.Episode,
+			FPS:         float64(s.FPS),
+			Season:      int(s.Season),
+			Episode:     int(s.Episode),
 			DownloadURL: subdlDownloadURL(s.URL),
 			Note:        hiNote(s.HI),
 		})
 	}
 	return out, nil
+}
+
+func subdlSearchQuery(apiKey string, parsed ParsedName, languages string) url.Values {
+	q := url.Values{}
+	q.Set("api_key", apiKey)
+	if parsed.Query != "" {
+		q.Set("film_name", parsed.Query)
+	}
+	if parsed.FileName != "" {
+		q.Set("file_name", parsed.FileName)
+	}
+	if parsed.TV {
+		q.Set("type", "tv")
+		if parsed.Season > 0 {
+			q.Set("season_number", strconv.Itoa(parsed.Season))
+		}
+		if parsed.Episode > 0 {
+			q.Set("episode_number", strconv.Itoa(parsed.Episode))
+		}
+	} else {
+		q.Set("type", "movie")
+	}
+	if parsed.Year > 0 {
+		q.Set("year", strconv.Itoa(parsed.Year))
+	}
+	if langs := subdlSearchLanguages(languages); langs != "" {
+		q.Set("languages", langs)
+	}
+	q.Set("subs_per_page", "30")
+	return q
 }
 
 func downloadSubdl(ctx context.Context, cfg Config, cand Candidate) ([]byte, string, error) {

@@ -53,10 +53,12 @@ func Search(ctx context.Context, cfg Config, q Query) (SearchResult, error) {
 		run("Assrt", func() ([]Candidate, error) { return searchAssrt(ctx, cfg, parsed) })
 	}
 	if cfg.EnableOpensubtitles {
-		run("OpenSubtitles", func() ([]Candidate, error) { return searchOpenSubtitles(ctx, cfg, parsed, movieHash) })
+		run("OpenSubtitles", func() ([]Candidate, error) {
+			return searchOpenSubtitles(ctx, cfg, parsed, movieHash, q.Languages)
+		})
 	}
 	if cfg.EnableSubdl {
-		run("SubDL", func() ([]Candidate, error) { return searchSubdl(ctx, cfg, parsed) })
+		run("SubDL", func() ([]Candidate, error) { return searchSubdl(ctx, cfg, parsed, q.Languages) })
 	}
 	if cfg.EnableShooter && q.VideoPath != "" {
 		run("射手", func() ([]Candidate, error) {
@@ -117,10 +119,7 @@ func Search(ctx context.Context, cfg Config, q Query) (SearchResult, error) {
 }
 
 func scoreAndSort(items []Candidate, parsed ParsedName, languages string) {
-	want := langCodes("", "")
-	if languages != "" {
-		want = strings.Split(languages, ",")
-	}
+	want := splitLangs(languages)
 	needle := strings.ToLower(parsed.Query)
 	file := strings.ToLower(parsed.FileName)
 	for i := range items {
@@ -143,10 +142,8 @@ func scoreAndSort(items []Candidate, parsed ParsedName, languages string) {
 		if parsed.Episode > 0 && items[i].Episode == parsed.Episode {
 			score += 80
 		}
-		lang := strings.ToLower(items[i].Language)
 		for _, w := range want {
-			w = strings.ToLower(strings.TrimSpace(w))
-			if w != "" && (strings.Contains(lang, w) || (w == "zh" && (strings.Contains(lang, "中") || strings.Contains(lang, "chi")))) {
+			if languageMatches(items[i].Language, w) {
 				score += 25
 			}
 		}
