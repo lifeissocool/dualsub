@@ -33,6 +33,11 @@ func TestParseNameMovieAndTV(t *testing.T) {
 	if release.Query != "Stranger Things Chapter One The Crawl S05E01" {
 		t.Fatalf("query=%q", release.Query)
 	}
+
+	noExt := ParseName("Stranger.Things.S05E01.Chapter.One.The.Crawl.2160p.NF.WEB-DL.DDP.5.1.Atmos.DV.H.265-BlackTV")
+	if noExt.Query != "Stranger Things Chapter One The Crawl S05E01" {
+		t.Fatalf("query without extension=%q", noExt.Query)
+	}
 }
 
 func TestProviderLanguageCodes(t *testing.T) {

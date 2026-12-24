@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -101,25 +102,80 @@ func (s *Server) handleOnlinePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Provider string `json:"provider"`
-		ID       string `json:"id"`
+		Provider  string `json:"provider"`
+		ID        string `json:"id"`
+		VideoPath string `json:"videoPath"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	cand, ok := s.cands.lookup(req.Provider, req.ID)
-	if !ok {
-		cand = online.Candidate{Provider: req.Provider, ID: req.ID}
-	}
-	fetched, err := online.Fetch(r.Context(), s.online.Get(), cand)
+	fetched, err := s.fetchCandidate(r, req.Provider, req.ID)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	names := make([]string, 0, len(fetched.Files))
-	for _, f := range fetched.Files {
-		names = append(names, f.Name)
+	video := online.ParsedName{}
+	if req.VideoPath != "" {
+		video = online.ParseName(filepath.Base(req.VideoPath))
 	}
-	writeJSON(w, map[string]any{"files": names})
+	writeJSON(w, map[string]any{"files": online.DescribeFiles(fetched.Files, video)})
+}
+
+func (s *Server) handleOnlineSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, 405, fmt.Errorf("method not allowed"))
+		return
+	}
+	var req struct {
+		Provider  string `json:"provider"`
+		ID        string `json:"id"`
+		File      string `json:"file"`
+		VideoPath string `json:"videoPath"`
+		Suffix    string `json:"suffix"`
+		Overwrite bool   `json:"overwrite"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	video, err := s.resolve(req.VideoPath)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	fetched, err := s.fetchCandidate(r, req.Provider, req.ID)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	choice, err := online.ChooseFile(fetched.Files, req.File, online.ParseName(filepath.Base(video)))
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	target := online.SavePath(video, req.Suffix, choice.Name)
+	if _, err := os.Stat(target); err == nil && !req.Overwrite {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":  "同名字幕已存在",
+			"exists": true,
+			"name":   filepath.Base(target),
+		})
+		return
+	}
+	if err := online.SaveFile(choice, target); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, map[string]any{"path": target, "name": filepath.Base(target)})
+}
+
+func (s *Server) fetchCandidate(r *http.Request, provider, id string) (online.Fetched, error) {
+	cand, ok := s.cands.lookup(provider, id)
+	if !ok {
+		cand = online.Candidate{Provider: provider, ID: id}
+	}
+	return online.Fetch(r.Context(), s.online.Get(), cand)
 }

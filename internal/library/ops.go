@@ -1,0 +1,432 @@
+package library
+
+import (
+	"archive/zip"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"dualsub/internal/job"
+	"dualsub/internal/media"
+	"dualsub/internal/subtitle"
+)
+
+// ---- single subtitle operations ----
+
+func (l *Library) PutBeside(id int64) (Sub, error) {
+	s, err := l.getSub(id)
+	if err != nil {
+		return s, err
+	}
+	if s.Kind != "file" || s.LibPath == "" {
+		return s, fmt.Errorf("只有字幕库里的文件字幕可以放到视频旁")
+	}
+	ep, err := l.getEpisode(s.EpisodeID)
+	if err != nil {
+		return s, err
+	}
+	if ep.Missing || ep.VideoPath == "" {
+		return s, fmt.Errorf("视频缺失，无法放到视频旁")
+	}
+	target := l.besidePathFor(ep, s.Lang, strings.ToLower(filepath.Ext(s.LibPath)))
+	if s.BesidePath == target && fileExists(target) {
+		return s, nil
+	}
+	occupants, _ := l.subsWhere("beside_path=? AND id<>?", target, s.ID)
+	if len(occupants) > 0 {
+		for _, o := range occupants {
+			_ = l.setBeside(o.ID, "")
+		}
+	} else if fileExists(target) {
+		switch l.Settings().Conflict {
+		case "skip":
+			return s, fmt.Errorf("视频旁已有同名文件 %s，按设置跳过", filepath.Base(target))
+		case "rename":
+			target = uniquePath(target)
+		}
+	}
+	if err := copyDecoded(s.LibPath, target); err != nil {
+		return s, err
+	}
+	if s.BesidePath != "" && s.BesidePath != target {
+		_ = os.Remove(s.BesidePath)
+	}
+	s.BesidePath = target
+	if err := l.setBeside(s.ID, target); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+func uniquePath(p string) string {
+	ext := filepath.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
+	for i := 2; ; i++ {
+		c := fmt.Sprintf("%s.%d%s", stem, i, ext)
+		if !fileExists(c) {
+			return c
+		}
+	}
+}
+
+func (l *Library) RemoveBeside(id int64) error {
+	s, err := l.getSub(id)
+	if err != nil {
+		return err
+	}
+	if s.BesidePath == "" {
+		return nil
+	}
+	if s.LibPath == "" {
+		return fmt.Errorf("这份字幕只存在于视频旁，移除后会丢失")
+	}
+	if err := os.Remove(s.BesidePath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return l.setBeside(s.ID, "")
+}
+
+func (l *Library) DeleteSub(id int64) error {
+	s, err := l.getSub(id)
+	if err != nil {
+		return err
+	}
+	if s.Kind != "file" {
+		return fmt.Errorf("内封字幕无法删除")
+	}
+	l.removeSubFiles(s)
+	if _, err := l.db.Exec("DELETE FROM subtitles WHERE id=?", id); err != nil {
+		return err
+	}
+	l.refreshStatus(s.EpisodeID)
+	l.cleanupOrphans()
+	return nil
+}
+
+func (l *Library) removeSubFiles(s Sub) {
+	if s.LibPath != "" {
+		_ = os.Remove(s.LibPath)
+		removeEmptyDirs(filepath.Dir(s.LibPath), l.libRootOf(s.LibPath))
+	}
+	if s.BesidePath != "" {
+		_ = os.Remove(s.BesidePath)
+	}
+}
+
+func removeEmptyDirs(dir, stop string) {
+	for dir != stop && strings.HasPrefix(dir, stop) {
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+// DeleteEpisodeSubs removes every file subtitle of the episodes (library + beside).
+func (l *Library) DeleteEpisodeSubs(ids []int64) (int, error) {
+	eps, err := l.episodesByIDs(ids)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range eps {
+		subs, _ := l.subsWhere("episode_id=? AND kind='file'", e.ID)
+		for _, s := range subs {
+			l.removeSubFiles(s)
+			_, _ = l.db.Exec("DELETE FROM subtitles WHERE id=?", s.ID)
+			n++
+		}
+		l.refreshStatus(e.ID)
+	}
+	l.cleanupOrphans()
+	return n, nil
+}
+
+func (l *Library) SubText(id int64) (string, string, error) {
+	s, err := l.getSub(id)
+	if err != nil {
+		return "", "", err
+	}
+	p := s.LibPath
+	if p == "" {
+		p = s.BesidePath
+	}
+	if p == "" {
+		return "", "", fmt.Errorf("内封字幕需要先提取到字幕库")
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Base(p), string(raw), nil
+}
+
+// WriteExport streams a zip of the episodes' library files.
+func (l *Library) WriteExport(w io.Writer, ids []int64) error {
+	eps, err := l.episodesByIDs(ids)
+	if err != nil {
+		return err
+	}
+	zw := zip.NewWriter(w)
+	root := l.Settings().LibRoot
+	for _, e := range eps {
+		subs, _ := l.subsWhere("episode_id=? AND kind='file'", e.ID)
+		for _, s := range subs {
+			p := s.LibPath
+			if p == "" {
+				p = s.BesidePath
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			name := filepath.Base(p)
+			if rel, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(rel, "..") {
+				name = filepath.ToSlash(rel)
+			}
+			hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+			if st, err := os.Stat(p); err == nil {
+				hdr.Modified = st.ModTime()
+			}
+			f, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return err
+			}
+			if _, err := f.Write(raw); err != nil {
+				return err
+			}
+		}
+	}
+	return zw.Close()
+}
+
+// storeText writes subtitle text into the library for an episode, replacing a record with the same path.
+func (l *Library) storeText(w Work, ep Episode, text, ext, lang, tag string, beside bool) (Sub, error) {
+	if ext == "" {
+		ext = ".srt"
+	}
+	origin := originOfTag(tag)
+	lib := l.libPathFor(w, ep, lang, tag, ext)
+	if err := os.MkdirAll(filepath.Dir(lib), 0755); err != nil {
+		return Sub{}, err
+	}
+	if err := os.WriteFile(lib, []byte(text), 0644); err != nil {
+		return Sub{}, err
+	}
+	st, _ := os.Stat(lib)
+	var s Sub
+	if existing, _ := l.subsWhere("lib_path=? LIMIT 1", lib); len(existing) > 0 {
+		s = existing[0]
+	} else {
+		s = Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1}
+	}
+	s.EpisodeID, s.Origin, s.LibPath, s.Label = ep.ID, origin, lib, ""
+	if st != nil {
+		s.Mtime = st.ModTime().Unix()
+	}
+	l.describeInto(&s, lib)
+	if lang != "" {
+		s.Lang = lang
+	}
+	if s.ID == 0 {
+		id, err := l.insertSub(s)
+		if err != nil {
+			return s, err
+		}
+		s.ID = id
+	} else if err := l.updateSubMeta(s); err != nil {
+		return s, err
+	}
+	if beside && !ep.Missing && ep.VideoPath != "" {
+		if put, err := l.PutBeside(s.ID); err == nil {
+			s = put
+		} else {
+			l.refreshStatus(ep.ID)
+			l.touchWork(w.ID)
+			return s, fmt.Errorf("已入库，但放到视频旁失败：%v", err)
+		}
+	}
+	l.refreshStatus(ep.ID)
+	l.touchWork(w.ID)
+	return s, nil
+}
+
+var tagRe = regexp.MustCompile(`^([a-z]+)\d*$`)
+
+func originOfTag(tag string) string {
+	if m := tagRe.FindStringSubmatch(tag); m != nil {
+		return m[1]
+	}
+	return tag
+}
+
+func cuesText(cues []subtitle.Cue, style subtitle.Style) (string, string) {
+	style = style.Normalize()
+	if style.Format == "ass" {
+		return subtitle.FormatASS(cues, style), ".ass"
+	}
+	return subtitle.FormatSRT(subtitle.ApplySRTStyle(cues, style)), ".srt"
+}
+
+// ---- embedded extraction ----
+
+type ExtractRequest struct {
+	EpisodeIDs []int64  `json:"episodeIds"`
+	Langs      []string `json:"langs"`
+	Beside     bool     `json:"beside"`
+}
+
+func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
+	eps, err := l.episodesByIDs(req.EpisodeIDs)
+	if err != nil {
+		return job.Snapshot{}, err
+	}
+	want := map[string]bool{}
+	for _, x := range req.Langs {
+		want[x] = true
+	}
+	items, title := l.taskItems(eps)
+	return l.jobs.StartTask("提取内封字幕 · "+title, "extract", items, func(ctx context.Context, i int, report job.Report) (job.TaskResult, error) {
+		ep, _ := l.getEpisode(eps[i].ID)
+		if ep.Missing {
+			return job.TaskResult{Skipped: true, Message: "视频缺失，跳过"}, nil
+		}
+		subs, _ := l.subsWhere("episode_id=? AND kind='embedded' AND bitmap=0", ep.ID)
+		var picked []Sub
+		for _, s := range subs {
+			if len(want) == 0 || want[langFamily(s.Lang)] || want[s.Lang] {
+				picked = append(picked, s)
+			}
+		}
+		if len(picked) == 0 {
+			return job.TaskResult{Skipped: true, Message: "没有匹配的内封文本字幕"}, nil
+		}
+		nums := make([]int, len(picked))
+		for j, s := range picked {
+			nums[j] = s.TrackNo
+		}
+		report(0, "正在提取")
+		cues, err := media.ExtractTracks(ctx, ep.VideoPath, nums, func(p float64) { report(p*0.95, "正在提取") })
+		if err != nil {
+			return job.TaskResult{}, err
+		}
+		w, _ := l.getWork(ep.WorkID)
+		langSeen := map[string]int{}
+		var outs []string
+		for _, s := range picked {
+			c := cues[s.TrackNo]
+			if len(c) == 0 {
+				continue
+			}
+			tag := "mkv"
+			langSeen[s.Lang]++
+			if langSeen[s.Lang] > 1 {
+				tag = fmt.Sprintf("mkv%d", s.TrackNo)
+			}
+			text := subtitle.FormatSRT(c)
+			if s.Lang == "bi" || s.Lang == "bi-tw" {
+				text = subtitle.FormatSRT(subtitle.StyleSingle(c))
+			}
+			saved, err := l.storeText(w, ep, text, ".srt", s.Lang, tag, req.Beside && langSeen[s.Lang] == 1)
+			if err != nil && saved.ID == 0 {
+				return job.TaskResult{}, err
+			}
+			outs = append(outs, filepath.Base(saved.LibPath))
+		}
+		return job.TaskResult{Output: strings.Join(outs, "、"), Message: fmt.Sprintf("提取 %d 条轨道", len(outs))}, nil
+	}, nil)
+}
+
+func (l *Library) taskItems(eps []Episode) ([]job.TaskItem, string) {
+	items := make([]job.TaskItem, len(eps))
+	title := ""
+	works := map[int64]Work{}
+	for i, e := range eps {
+		w, ok := works[e.WorkID]
+		if !ok {
+			w, _ = l.getWork(e.WorkID)
+			works[e.WorkID] = w
+		}
+		items[i] = job.TaskItem{Key: fmt.Sprintf("ep:%d", e.ID), Label: w.Title + " " + epCode(w, e)}
+		if title == "" {
+			title = w.Title
+		}
+	}
+	if len(eps) > 1 {
+		title += fmt.Sprintf("（%d 集）", len(eps))
+	} else if len(eps) == 1 {
+		title = items[0].Label
+	}
+	return items, title
+}
+
+// ---- helpers shared by merge/translate ----
+
+// loadCues returns cues for the given subtitles, extracting embedded tracks in a single pass.
+func (l *Library) loadCues(ctx context.Context, ep Episode, subs []Sub, report func(float64)) (map[int64][]subtitle.Cue, error) {
+	out := map[int64][]subtitle.Cue{}
+	var embedded []Sub
+	for _, s := range subs {
+		if s.ID == 0 {
+			continue
+		}
+		if s.Kind == "embedded" {
+			embedded = append(embedded, s)
+			continue
+		}
+		p := s.LibPath
+		if p == "" {
+			p = s.BesidePath
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("读取字幕失败: %w", err)
+		}
+		cues := subtitle.ParseSubtitle(filepath.Base(p), string(raw))
+		if len(cues) == 0 {
+			return nil, fmt.Errorf("字幕为空或格式无法解析: %s", filepath.Base(p))
+		}
+		out[s.ID] = cues
+	}
+	if len(embedded) > 0 {
+		if ep.Missing || ep.VideoPath == "" {
+			return nil, fmt.Errorf("视频缺失，无法读取内封字幕")
+		}
+		nums := []int{}
+		seen := map[int]bool{}
+		for _, s := range embedded {
+			if !seen[s.TrackNo] {
+				nums = append(nums, s.TrackNo)
+				seen[s.TrackNo] = true
+			}
+		}
+		cues, err := media.ExtractTracks(ctx, ep.VideoPath, nums, report)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range embedded {
+			out[s.ID] = cues[s.TrackNo]
+		}
+	}
+	return out, nil
+}
+
+func sortSubsForAuto(subs []Sub) {
+	rank := map[string]int{"embedded": 0, "mkv": 1, "beside": 2, "local": 3, "assrt": 4, "opensubtitles": 5, "subdl": 6, "shooter": 7, "merge": 8, "ai": 9}
+	sort.SliceStable(subs, func(i, j int) bool {
+		ri, ok := rank[subs[i].Origin]
+		if !ok {
+			ri = 5
+		}
+		rj, ok := rank[subs[j].Origin]
+		if !ok {
+			rj = 5
+		}
+		return ri < rj
+	})
+}

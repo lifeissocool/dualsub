@@ -15,6 +15,8 @@ type Entry struct {
 	Path  string `json:"path"`
 	Dir   bool   `json:"dir"`
 	Video bool   `json:"video"`
+	Sub   bool   `json:"sub,omitempty"`
+	Pack  bool   `json:"pack,omitempty"`
 	Size  int64  `json:"size"`
 }
 
@@ -61,8 +63,13 @@ func listDir(path string) ([]Entry, error) {
 			Video: !e.IsDir() && media.IsVideo(full),
 			Size:  info.Size(),
 		}
-		lower := strings.ToLower(name)
-		if item.Dir || item.Video || strings.HasSuffix(lower, ".srt") || strings.HasSuffix(lower, ".ass") {
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".srt", ".ass", ".ssa", ".vtt":
+			item.Sub = true
+		case ".zip", ".rar", ".7z":
+			item.Pack = true
+		}
+		if item.Dir || item.Video || item.Sub || item.Pack {
 			out = append(out, item)
 		}
 	}

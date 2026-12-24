@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dualsub/internal/job"
+	"dualsub/internal/library"
 	"dualsub/internal/media"
 	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
@@ -27,6 +28,7 @@ type Server struct {
 	mux    *http.ServeMux
 	online *online.Store
 	cands  *candidateStore
+	lib    *library.Library
 }
 
 func New(roots []string) (*Server, error) {
@@ -52,7 +54,15 @@ func New(roots []string) (*Server, error) {
 		}
 		cleaned = []string{wd}
 	}
-	store, err := online.OpenStore("")
+	dataDir := os.Getenv("DUALSUB_DATA")
+	if dataDir == "" {
+		cfgDir, err := os.UserConfigDir()
+		if err != nil {
+			cfgDir = "."
+		}
+		dataDir = filepath.Join(cfgDir, "dualsub")
+	}
+	store, err := online.OpenStore(filepath.Join(dataDir, "online.json"))
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +75,25 @@ func New(roots []string) (*Server, error) {
 		cands:  newCandidateStore(),
 	}
 	jobs.SetOnline(store.Get, s.cands.lookup)
+	lib, err := library.Open(dataDir, cleaned, jobs, store.Get)
+	if err != nil {
+		return nil, err
+	}
+	s.lib = lib
+	jobs.OnLegacyDone(func(snap job.Snapshot) {
+		paths := make([]string, 0, len(snap.Files))
+		for _, f := range snap.Files {
+			paths = append(paths, f.Path)
+		}
+		lib.RefreshVideos(paths)
+	})
 	s.routes()
+	s.libraryRoutes()
+	go func() {
+		if _, err := lib.StartScan(); err != nil {
+			fmt.Fprintln(os.Stderr, "初始扫描失败:", err)
+		}
+	}()
 	return s, nil
 }
 
@@ -82,6 +110,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/online/config", s.handleOnlineConfig)
 	s.mux.HandleFunc("/api/online/search", s.handleOnlineSearch)
 	s.mux.HandleFunc("/api/online/preview", s.handleOnlinePreview)
+	s.mux.HandleFunc("/api/online/save", s.handleOnlineSave)
 }
 
 func (s *Server) handleRoots(w http.ResponseWriter, r *http.Request) {

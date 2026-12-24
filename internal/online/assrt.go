@@ -155,31 +155,54 @@ func searchAssrt(ctx context.Context, cfg Config, parsed ParsedName) ([]Candidat
 	return out, nil
 }
 
-func downloadAssrt(ctx context.Context, cfg Config, id string) ([]byte, string, error) {
+const assrtMaxFiles = 80
+
+func fetchAssrt(ctx context.Context, cfg Config, id, dir string) ([]FileChoice, error) {
 	path := "/v1/sub/detail?id=" + url.QueryEscape(id)
 	var resp assrtDetailResp
 	if err := assrtJSON(ctx, cfg.AssrtToken, path, &resp); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if resp.Status != 0 || len(resp.Sub.Subs) == 0 {
-		return nil, "", fmt.Errorf("Assrt 未返回字幕详情")
+		return nil, fmt.Errorf("Assrt 未返回字幕详情")
 	}
 	sub := resp.Sub.Subs[0]
-	for _, f := range sub.FileList {
-		if IsSubtitleName(f.Name) && f.URL != "" {
-			data, name, err := downloadBytes(ctx, f.URL, nil)
+	var archiveErr error
+	if sub.URL != "" {
+		raw, _, err := downloadBytes(ctx, sub.URL, nil)
+		if err == nil {
+			files, err := ExtractSubtitles(raw, sub.FileName, dir)
 			if err == nil {
-				if name == "" {
-					name = f.Name
-				}
-				return data, name, nil
+				return files, nil
 			}
+			archiveErr = err
+		} else {
+			archiveErr = err
 		}
 	}
-	if sub.URL == "" {
-		return nil, "", fmt.Errorf("Assrt 没有可用下载地址")
+	var out []FileChoice
+	for _, f := range sub.FileList {
+		if len(out) >= assrtMaxFiles {
+			break
+		}
+		if f.URL == "" || !IsSubtitleName(f.Name) {
+			continue
+		}
+		data, _, err := downloadBytes(ctx, f.URL, nil)
+		if err != nil {
+			continue
+		}
+		if err := addFile(dir, f.Name, data, &out); err != nil {
+			return nil, err
+		}
 	}
-	return downloadBytes(ctx, sub.URL, nil)
+	if len(out) > 0 {
+		return out, nil
+	}
+	if archiveErr != nil {
+		return nil, archiveErr
+	}
+	return nil, fmt.Errorf("Assrt 没有可用下载地址")
 }
 
 func assrtJSON(ctx context.Context, token, path string, dest any) error {

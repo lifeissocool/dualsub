@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
@@ -104,7 +105,7 @@ func loadPick(ctx context.Context, videoPath string, pick online.Pick, cfg onlin
 			return nil, nil, err
 		}
 		cleanup := func() {}
-		choice, err := online.ChooseFile(fetched.Files, pick.File)
+		choice, err := online.ChooseFile(fetched.Files, pick.File, online.ParseName(filepath.Base(videoPath)))
 		if err != nil {
 			cleanup()
 			return nil, nil, err

@@ -9,6 +9,8 @@ const state = {
   onlineFile: null,
   onlineItems: [],
   onlineFiles: {},
+  onlineQuery: {},
+  slots: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -21,13 +23,17 @@ function toast(message) {
   toast.timer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
+const PAGES = ["library", "manage", "tasks", "work", "settings"];
+
 function showPage(name) {
+  if (!PAGES.includes(name)) name = "library";
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.page === name);
   });
-  $("page-work").classList.toggle("hidden", name !== "work");
-  $("page-settings").classList.toggle("hidden", name !== "settings");
+  PAGES.forEach((p) => $(`page-${p}`).classList.toggle("hidden", p !== name));
   if (name !== "work") closeOnline();
+  if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
+  document.dispatchEvent(new CustomEvent("pagechange", { detail: name }));
 }
 
 function openOnlineDrawer() {
@@ -113,7 +119,7 @@ function renderBrowser() {
   });
   $("fileList").innerHTML = files.map((f) => {
     const checked = state.picked.has(f.path) ? "checked" : "";
-    const kind = f.video ? "视频" : "字幕";
+    const kind = f.video ? "视频" : f.pack ? "压缩包" : "字幕";
     return `<label class="item"><span><input type="checkbox" data-file="${f.path}" ${checked} ${f.video ? "" : "disabled"} /> ${f.name}<div class="muted">${kind} · ${formatSize(f.size)}</div></span></label>`;
   }).join("") || `<div class="empty">这个目录里没有视频</div>`;
   $("fileList").querySelectorAll("input[data-file]").forEach((el) => {
@@ -166,7 +172,19 @@ function applyStyleToForm(style) {
 }
 
 function saveStyle() {
-  localStorage.setItem(styleKey, JSON.stringify(currentStyle()));
+  document.dispatchEvent(new CustomEvent("stylechange", { detail: currentStyle() }));
+}
+
+// Older versions kept the style in the browser; hand it to the server once.
+function legacyStyle() {
+  try {
+    const raw = localStorage.getItem(styleKey);
+    if (!raw) return null;
+    localStorage.removeItem(styleKey);
+    return JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
 }
 
 function renderStylePreview() {
@@ -192,12 +210,8 @@ function renderStylePreview() {
 }
 
 function bindStyleControls() {
-  try {
-    applyStyleToForm(JSON.parse(localStorage.getItem(styleKey) || "null"));
-  } catch (_) {}
   ["styleFormat", "styleOrder", "styleColorEnabled", "stylePrimaryColor", "styleSecondaryColor", "styleFontSize", "stylePrimaryBold", "styleSecondaryBold", "styleOutline"].forEach((id) => {
     $(id).addEventListener("input", () => {
-      saveStyle();
       renderStylePreview();
       if (id === "styleFormat") clearScan();
     });
@@ -256,7 +270,7 @@ function renderScan() {
     const options = tracks.map((t) => `<option value="${t.number}">${trackLabel(t)}</option>`).join("");
     const dual = file.suggest && file.suggest.alreadyDual ? `<span class="tag ok">已有双语字幕</span>` : "";
     const existed = file.hasOutput ? `<span class="tag">已有输出</span>` : "";
-    const onlineBtn = canOnline(file) ? `<button class="linkish" data-online="${idx}">在线字幕</button>` : "";
+    const onlineBtn = "";
     return `<tr>
       <td class="pick"><input type="checkbox" data-scan="${idx}" ${checked} ${disabled} /></td>
       <td class="file-cell">${file.name}<div class="muted">${formatSize(file.size)} · ${formatDuration(file.duration)}</div><div class="file-actions">${dual}${existed}${onlineBtn}</div></td>
@@ -411,6 +425,8 @@ function listenJobs() {
   const es = new EventSource("/api/jobs/events");
   es.onmessage = (ev) => {
     const job = JSON.parse(ev.data);
+    document.dispatchEvent(new CustomEvent("jobupdate", { detail: job }));
+    if (job.kind) return;
     if (!state.jobId || job.id === state.jobId) {
       state.jobId = job.id;
       renderJob(job);
@@ -500,30 +516,61 @@ async function saveOnlineConfig() {
   $("onlineCfgStatus").textContent += " · 已保存";
 }
 
-function trackOptions(file) {
-  return (file.tracks || []).filter((t) => t.text).map((t) => `<option value="embedded:${t.number}">内封 #${t.number} ${t.language} ${t.codec} ${t.name || ""}</option>`).join("");
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function resultOptions() {
-  return state.onlineItems.map((item, idx) => `<option value="online:${idx}">[${item.provider}] ${item.language || ""} ${item.release || item.title || item.id}</option>`).join("");
+function providerLabel(p) {
+  return { assrt: "Assrt", opensubtitles: "OpenSubtitles", subdl: "SubDL", shooter: "射手" }[p] || p;
 }
 
-function refreshOnlinePicks() {
-  const file = state.onlineFile;
-  if (!file) return;
-  const tracks = trackOptions(file);
-  const results = resultOptions();
-  const primaryKind = $("onlinePrimaryKind").value;
-  const secondaryKind = $("onlineSecondaryKind").value;
-  $("onlinePrimaryPick").innerHTML = primaryKind === "online" ? (results || `<option value="">请先搜索并选择字幕</option>`) : (tracks || `<option value="">没有可用内封字幕</option>`);
-  if (secondaryKind === "none") {
-    $("onlineSecondaryPick").innerHTML = `<option value="">不合并</option>`;
-  } else if (secondaryKind === "online") {
-    $("onlineSecondaryPick").innerHTML = results || `<option value="">请先搜索并选择字幕</option>`;
-  } else {
-    $("onlineSecondaryPick").innerHTML = tracks || `<option value="">没有可用内封字幕</option>`;
+function videoStem(file) {
+  return (file?.name || "").replace(/\.[^.]+$/, "");
+}
+
+function textTracks(file) {
+  return (file?.tracks || []).filter((t) => t.text);
+}
+
+function packKind(item) {
+  const text = `${item.release || ""} ${item.title || ""}`;
+  if (/S\d{1,2}\s*-\s*S\d{1,2}|全\s*\d+\s*季|合集/i.test(text)) return "多季合集";
+  if (/E\d{1,3}\s*-\s*E?\d{1,3}|第\s*\d+\s*-\s*\d+\s*集|全\s*\d+\s*集|S\d{1,2}(?![\dE])|S\d{1,2}E(?!\d)/i.test(text)) return "整季/多集";
+  return "";
+}
+
+function defaultSuffix(meta) {
+  const p = $("primaryLang").value;
+  const s = $("secondaryLang").value;
+  switch (meta.lang) {
+    case "bilingual": return `${p}-${s}`;
+    case "bilingual-tw": return p === "eng" ? "eng-cht" : `cht-${s}`;
+    case "zh": return p === "eng" ? s : p;
+    case "zh-tw": return "cht";
+    case "en": return "eng";
+    default: return p;
   }
-  $("onlineMergeBtn").disabled = false;
+}
+
+function resetSlot(kind) {
+  const file = state.onlineFile;
+  const hasText = textTracks(file).length > 0;
+  if (kind === "primary") {
+    state.slots.primary = { kind: hasText ? "embedded" : "online", track: hasText ? suggestedTrack(file, "primary") : null, online: null };
+  } else {
+    state.slots.secondary = { kind: "online", track: hasText ? suggestedTrack(file, "secondary") : null, online: null };
+  }
+}
+
+function suggestedTrack(file, kind) {
+  const tracks = textTracks(file);
+  const idx = state.scan.indexOf(file);
+  const el = idx >= 0 ? $("scanTable").querySelector(`[data-${kind}="${idx}"]`) : null;
+  const picked = el ? Number(el.value) : NaN;
+  if (tracks.some((t) => t.number === picked)) return picked;
+  const sug = file.suggest && file.suggest[kind];
+  if (sug && tracks.some((t) => t.number === sug.number)) return sug.number;
+  return tracks[0]?.number ?? null;
 }
 
 function openOnline(idx) {
@@ -532,66 +579,77 @@ function openOnline(idx) {
   state.onlineFile = file;
   state.onlineItems = [];
   state.onlineFiles = {};
+  state.slots = {};
+  resetSlot("primary");
+  resetSlot("secondary");
   $("onlineFileHint").textContent = file.name;
-  $("onlineQuery").value = file.name.replace(/\.[^.]+$/, "");
-  $("onlineParsed").textContent = "";
-  $("onlineWarnings").textContent = "";
-  $("onlineResults").classList.add("hidden");
-  $("onlineResults").innerHTML = "";
-  const hasText = (file.tracks || []).some((t) => t.text);
-  $("onlinePrimaryKind").value = hasText ? "embedded" : "online";
-  $("onlineSecondaryKind").value = hasText ? "online" : "online";
-  $("onlinePrimaryFile").innerHTML = `<option value="">自动选择</option>`;
-  $("onlineSecondaryFile").innerHTML = `<option value="">自动选择</option>`;
-  refreshOnlinePicks();
+  $("onlineFileHint").title = file.name;
+  $("onlineQuery").value = videoStem(file);
+  $("onlineSummary").classList.add("hidden");
+  $("onlineResults").innerHTML = `<div class="empty">点「搜索」查找字幕。找到合适的双语字幕可以直接保存；只有单语时，再到下方合并。</div>`;
+  $("onlinePrimaryOffset").value = 0;
+  $("onlineSecondaryOffset").value = 0;
+  renderSlots();
   openOnlineDrawer();
+  searchOnline();
 }
 
-function providerLabel(p) {
-  return { assrt: "Assrt", opensubtitles: "OpenSubtitles", subdl: "SubDL", shooter: "射手" }[p] || p;
+function providerStatus(result) {
+  const counts = {};
+  (result.items || []).forEach((it) => { counts[it.provider] = (counts[it.provider] || 0) + 1; });
+  const chips = [];
+  Object.entries(counts).forEach(([p, n]) => chips.push(`<span class="chip ok">${providerLabel(p)} ${n} 条</span>`));
+  (result.warnings || []).forEach((w) => {
+    const [name, ...rest] = w.split(/[：:]/);
+    const msg = rest.join("：").trim();
+    const short = /未配置/.test(msg) ? "未配置" : /未匹配/.test(msg) ? "无匹配" : "失败";
+    chips.push(`<span class="chip muted-chip" title="${escapeHtml(w)}">${escapeHtml(name.trim())} ${short}</span>`);
+  });
+  return chips.join("");
 }
 
 function renderOnlineResults(result) {
   state.onlineItems = result.items || [];
-  const parsed = result.query || {};
+  state.onlineQuery = result.query || {};
+  const q = state.onlineQuery;
   const bits = [];
-  if (parsed.query) bits.push(`搜索词：${parsed.query}`);
-  if (parsed.year) bits.push(`年份 ${parsed.year}`);
-  if (parsed.season || parsed.episode) bits.push(`S${parsed.season || "?"}E${parsed.episode || "?"}`);
-  $("onlineParsed").textContent = bits.join(" · ");
-  $("onlineWarnings").textContent = (result.warnings || []).join("；");
+  if (q.query) bits.push(`<span class="chip query">${escapeHtml(q.query)}</span>`);
+  if (q.episode) bits.push(`<span class="chip">S${String(q.season || 1).padStart(2, "0")}E${String(q.episode).padStart(2, "0")}</span>`);
+  else if (q.year) bits.push(`<span class="chip">${q.year}</span>`);
+  $("onlineSummary").innerHTML = bits.join("") + providerStatus(result);
+  $("onlineSummary").classList.remove("hidden");
+
   if (!state.onlineItems.length) {
-    $("onlineResults").classList.remove("hidden");
-    $("onlineResults").innerHTML = `<div class="empty">没有搜到字幕。射手只按文件哈希精确匹配；片名搜索需要先配置 Assrt、OpenSubtitles 或 SubDL。</div>`;
-    refreshOnlinePicks();
+    $("onlineResults").innerHTML = `<div class="empty">没有搜到字幕。可以把搜索词改短一些（只留片名和 S01E02）再试；射手只按文件哈希匹配。</div>`;
     return;
   }
-  const rows = state.onlineItems.map((item, idx) => {
-    const tags = [];
-    if (item.hashMatch) tags.push(`<span class="tag ok">哈希匹配</span>`);
-    if (item.bilingual) tags.push(`<span class="tag ok">双语</span>`);
-    if (item.note) tags.push(`<span class="tag">${item.note}</span>`);
-    return `<tr class="online-result" data-result="${idx}">
-      <td>${providerLabel(item.provider)}</td>
-      <td>${item.title || "-"}<div class="muted">${item.release || ""}</div></td>
-      <td>${item.language || "-"}</td>
-      <td>${item.downloads || 0}</td>
-      <td>${tags.join(" ")}</td>
-    </tr>`;
+  $("onlineResults").innerHTML = state.onlineItems.map((item, idx) => {
+    const chips = [];
+    if (item.hashMatch) chips.push(`<span class="chip ok">哈希匹配</span>`);
+    if (item.bilingual) chips.push(`<span class="chip ok">双语</span>`);
+    if (item.language) chips.push(`<span class="chip">${escapeHtml(item.language)}</span>`);
+    if (item.format) chips.push(`<span class="chip">${escapeHtml(item.format)}</span>`);
+    const pack = packKind(item);
+    if (pack) chips.push(`<span class="chip warn">${pack}</span>`);
+    if (item.downloads) chips.push(`<span class="chip muted-chip">下载 ${item.downloads}</span>`);
+    if (item.note) chips.push(`<span class="chip">${escapeHtml(item.note)}</span>`);
+    return `<article class="result-card" data-idx="${idx}">
+      <button class="result-head" data-toggle="${idx}">
+        <span class="prov prov-${item.provider}">${providerLabel(item.provider)}</span>
+        <span class="result-main">
+          <span class="result-title">${escapeHtml(item.title || item.release || item.id)}</span>
+          ${item.release && item.release !== item.title ? `<span class="result-release">${escapeHtml(item.release)}</span>` : ""}
+          <span class="chips">${chips.join("")}</span>
+        </span>
+        <span class="chev">›</span>
+      </button>
+      <div class="result-files hidden" id="files-${idx}"></div>
+    </article>`;
   }).join("");
-  $("onlineResults").classList.remove("hidden");
-  $("onlineResults").innerHTML = `<table><thead><tr><th>来源</th><th>字幕</th><th>语言</th><th>下载</th><th>标记</th></tr></thead><tbody>${rows}</tbody></table>`;
-  $("onlineResults").querySelectorAll("[data-result]").forEach((el) => {
-    el.onclick = () => {
-      $("onlinePrimaryKind").value = "online";
-      refreshOnlinePicks();
-      $("onlinePrimaryPick").value = `online:${el.dataset.result}`;
-      previewOnlineFile("primary");
-      $("onlineResults").querySelectorAll(".online-result").forEach((row) => row.classList.remove("active"));
-      el.classList.add("active");
-    };
+  $("onlineResults").querySelectorAll("[data-toggle]").forEach((el) => {
+    el.onclick = () => toggleResult(Number(el.dataset.toggle));
   });
-  refreshOnlinePicks();
+  toggleResult(0);
 }
 
 async function searchOnline() {
@@ -601,6 +659,7 @@ async function searchOnline() {
   }
   $("onlineSearchBtn").disabled = true;
   $("onlineSearchBtn").textContent = "搜索中...";
+  $("onlineResults").innerHTML = `<div class="empty">正在搜索各字幕源…</div>`;
   try {
     const result = await api("/api/online/search", {
       method: "POST",
@@ -614,54 +673,226 @@ async function searchOnline() {
     });
     renderOnlineResults(result);
   } catch (err) {
-    toast(err.message);
+    $("onlineResults").innerHTML = `<div class="empty">${escapeHtml(err.message)}</div>`;
   } finally {
     $("onlineSearchBtn").disabled = false;
-    $("onlineSearchBtn").textContent = "搜索字幕";
+    $("onlineSearchBtn").textContent = "搜索";
   }
 }
 
-function selectedOnlineItem(kind) {
-  const pick = kind === "primary" ? $("onlinePrimaryPick").value : $("onlineSecondaryPick").value;
-  if (!pick.startsWith("online:")) return null;
-  return state.onlineItems[Number(pick.slice(7))] || null;
+async function loadFiles(idx) {
+  const item = state.onlineItems[idx];
+  const key = `${item.provider}:${item.id}`;
+  if (state.onlineFiles[key]) return state.onlineFiles[key];
+  const data = await api("/api/online/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider: item.provider, id: item.id, videoPath: state.onlineFile.path }),
+  });
+  state.onlineFiles[key] = data.files || [];
+  return state.onlineFiles[key];
 }
 
-async function previewOnlineFile(kind) {
-  const item = selectedOnlineItem(kind);
-  const select = kind === "primary" ? $("onlinePrimaryFile") : $("onlineSecondaryFile");
-  const keep = select.value;
-  select.innerHTML = `<option value="">自动选择</option>`;
-  if (!item) return;
+async function toggleResult(idx) {
+  const card = $("onlineResults").querySelector(`.result-card[data-idx="${idx}"]`);
+  const box = $(`files-${idx}`);
+  if (!card || !box) return;
+  if (card.classList.contains("open")) {
+    card.classList.remove("open");
+    box.classList.add("hidden");
+    return;
+  }
+  card.classList.add("open");
+  box.classList.remove("hidden");
+  if (box.dataset.loaded) return;
+  box.innerHTML = `<div class="files-loading">正在下载并解压字幕包…</div>`;
   try {
-    const data = await api("/api/online/preview", {
+    const files = await loadFiles(idx);
+    box.dataset.loaded = "1";
+    renderFiles(idx, files, false);
+  } catch (err) {
+    box.innerHTML = `<div class="files-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function fileRow(idx, meta, fi) {
+  const chips = [];
+  if (meta.match === "episode") chips.push(`<span class="chip ok">当前集</span>`);
+  else if (meta.episode) chips.push(`<span class="chip muted-chip">S${String(meta.season || 0).padStart(2, "0")}E${String(meta.episode).padStart(2, "0")}</span>`);
+  if (meta.langLabel) chips.push(`<span class="chip ${(meta.lang || "").startsWith("bilingual") ? "ok" : ""}">${meta.langLabel}</span>`);
+  if (meta.format) chips.push(`<span class="chip">${meta.format.toUpperCase()}</span>`);
+  if (meta.cues) chips.push(`<span class="chip muted-chip">${meta.cues} 条</span>`);
+  const sample = (meta.sample || []).map((s) => `<div>${escapeHtml(s)}</div>`).join("");
+  const ext = meta.format === "txt" || !meta.format ? "srt" : meta.format;
+  return `<div class="file-row ${meta.match === "episode" ? "match" : ""}" data-file="${fi}">
+    <div class="file-info">
+      <div class="file-name" title="${escapeHtml(meta.name)}">${escapeHtml(meta.name)}</div>
+      <div class="chips">${chips.join("")}</div>
+      ${sample ? `<div class="file-sample">${sample}</div>` : ""}
+    </div>
+    <div class="file-ops">
+      <button class="primary sm" data-save>保存到视频旁</button>
+      <button class="sm" data-use="primary">设为主字幕</button>
+      <button class="sm" data-use="secondary">设为副字幕</button>
+    </div>
+    <div class="save-confirm hidden">
+      <span class="save-label">保存为</span>
+      <span class="save-name"><span class="stem" title="${escapeHtml(videoStem(state.onlineFile))}">${escapeHtml(videoStem(state.onlineFile))}</span>.<input class="suffix" value="${escapeHtml(defaultSuffix(meta))}" spellcheck="false" />.${escapeHtml(ext)}</span>
+      <button class="primary sm" data-confirm>保存</button>
+      <button class="sm" data-cancel>取消</button>
+    </div>
+  </div>`;
+}
+
+function renderFiles(idx, files, showAll) {
+  const box = $(`files-${idx}`);
+  if (!files.length) {
+    box.innerHTML = `<div class="files-error">包里没有可用的文本字幕</div>`;
+    return;
+  }
+  const matches = files.filter((f) => f.match === "episode");
+  const tv = !!state.onlineQuery?.episode;
+  let visible = files;
+  let note = "";
+  if (tv && matches.length && !showAll) {
+    visible = matches;
+  } else if (tv && !matches.length) {
+    note = `<div class="files-note">包里没有识别到当前这一集，请按文件名手动挑选。</div>`;
+  }
+  const hidden = files.length - visible.length;
+  box.innerHTML = note +
+    visible.map((meta) => fileRow(idx, meta, files.indexOf(meta))).join("") +
+    (hidden > 0 ? `<button class="ghost more-files" data-more>显示包内其余 ${hidden} 个文件</button>` : "") +
+    (showAll && matches.length && files.length > matches.length ? `<button class="ghost more-files" data-less>只看当前集</button>` : "");
+  box.querySelectorAll(".file-row").forEach((row) => bindFileRow(idx, files[Number(row.dataset.file)], row));
+  box.querySelector("[data-more]")?.addEventListener("click", () => renderFiles(idx, files, true));
+  box.querySelector("[data-less]")?.addEventListener("click", () => renderFiles(idx, files, false));
+}
+
+function bindFileRow(idx, meta, row) {
+  const item = state.onlineItems[idx];
+  const confirm = row.querySelector(".save-confirm");
+  const saveBtn = row.querySelector("[data-confirm]");
+  row.querySelector("[data-save]").onclick = () => {
+    confirm.classList.remove("hidden");
+    row.querySelector(".suffix").focus();
+  };
+  row.querySelector("[data-cancel]").onclick = () => {
+    confirm.classList.add("hidden");
+    saveBtn.textContent = "保存";
+    delete saveBtn.dataset.overwrite;
+  };
+  row.querySelector(".suffix").oninput = () => {
+    saveBtn.textContent = "保存";
+    delete saveBtn.dataset.overwrite;
+  };
+  saveBtn.onclick = () => saveFile(item, meta, row);
+  row.querySelectorAll("[data-use]").forEach((btn) => {
+    btn.onclick = () => useOnline(btn.dataset.use, item, meta);
+  });
+}
+
+async function saveFile(item, meta, row) {
+  const btn = row.querySelector("[data-confirm]");
+  const overwrite = btn.dataset.overwrite === "1";
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/online/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: item.provider, id: item.id }),
+      body: JSON.stringify({
+        provider: item.provider,
+        id: item.id,
+        file: meta.name,
+        videoPath: state.onlineFile.path,
+        suffix: row.querySelector(".suffix").value,
+        overwrite,
+      }),
     });
-    const files = data.files || [];
-    state.onlineFiles[`${item.provider}:${item.id}`] = files;
-    select.innerHTML = `<option value="">自动选择</option>` + files.map((name) => `<option value="${name}">${name}</option>`).join("");
-    if (keep && files.includes(keep)) select.value = keep;
-    else if (files.length > 1) select.value = files.find((n) => n.toLowerCase().endsWith(".srt")) || files[0];
+    const data = await res.json();
+    if (res.status === 409 && data.exists) {
+      btn.dataset.overwrite = "1";
+      btn.textContent = "覆盖保存";
+      toast(`${data.name} 已存在，再点一次覆盖`);
+      return;
+    }
+    if (!res.ok) throw new Error(data.error || "保存失败");
+    row.querySelector(".save-confirm").classList.add("hidden");
+    row.classList.add("saved");
+    row.querySelector("[data-save]").textContent = "已保存 ✓";
+    toast(`已保存：${data.name}`);
   } catch (err) {
-    select.innerHTML = `<option value="">${err.message}</option>`;
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
-function buildPick(kind) {
-  const source = kind === "primary" ? $("onlinePrimaryKind").value : $("onlineSecondaryKind").value;
-  const offset = Number(kind === "primary" ? $("onlinePrimaryOffset").value : $("onlineSecondaryOffset").value) || 0;
-  if (kind === "secondary" && source === "none") return { kind: "none", offsetMs: offset };
-  const pick = kind === "primary" ? $("onlinePrimaryPick").value : $("onlineSecondaryPick").value;
-  if (source === "embedded") {
-    const track = Number(String(pick).replace("embedded:", ""));
-    return { kind: "embedded", track, offsetMs: offset };
+function useOnline(slot, item, meta) {
+  state.slots[slot] = { ...state.slots[slot], kind: "online", online: { provider: item.provider, id: item.id, file: meta.name, label: providerLabel(item.provider), meta } };
+  renderSlots();
+  toast(slot === "primary" ? "已设为主字幕" : "已设为副字幕");
+  document.querySelector(".merge-box")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function slotBody(slot) {
+  const s = state.slots[slot];
+  const file = state.onlineFile;
+  if (s.kind === "none") return `<div class="slot-empty">只导出主字幕，不合并副字幕。</div>`;
+  if (s.kind === "embedded") {
+    const tracks = textTracks(file);
+    if (!tracks.length) return `<div class="slot-empty">这个视频没有内封文本字幕。</div>`;
+    return `<select data-track="${slot}">${tracks.map((t) => `<option value="${t.number}" ${t.number === s.track ? "selected" : ""}>${escapeHtml(trackLabel(t))}</option>`).join("")}</select>`;
   }
-  const item = selectedOnlineItem(kind);
-  if (!item) throw new Error(kind === "primary" ? "请选择主字幕" : "请选择副字幕");
-  const file = kind === "primary" ? $("onlinePrimaryFile").value : $("onlineSecondaryFile").value;
-  return { kind: "online", provider: item.provider, id: item.id, file, offsetMs: offset };
+  if (!s.online) return `<div class="slot-empty">在上方字幕文件上点「设为${slot === "primary" ? "主" : "副"}字幕」</div>`;
+  const m = s.online.meta || {};
+  return `<div class="slot-pick">
+    <div>
+      <div class="file-name" title="${escapeHtml(s.online.file)}">${escapeHtml(s.online.file)}</div>
+      <div class="chips"><span class="chip">${escapeHtml(s.online.label)}</span>${m.langLabel ? `<span class="chip">${m.langLabel}</span>` : ""}</div>
+    </div>
+    <button class="ghost sm" data-clear="${slot}">移除</button>
+  </div>`;
+}
+
+function slotReady(slot) {
+  const s = state.slots[slot];
+  if (!s) return false;
+  if (s.kind === "none") return slot === "secondary";
+  if (s.kind === "embedded") return s.track != null;
+  return !!s.online;
+}
+
+function renderSlots() {
+  if (!state.onlineFile) return;
+  ["primary", "secondary"].forEach((slot) => {
+    const s = state.slots[slot];
+    document.querySelectorAll(`.seg[data-slot="${slot}"] button`).forEach((b) => {
+      b.classList.toggle("active", b.dataset.kind === s.kind);
+      b.disabled = b.dataset.kind === "embedded" && !textTracks(state.onlineFile).length;
+    });
+    $(`${slot}Slot`).innerHTML = slotBody(slot);
+  });
+  document.querySelectorAll("[data-track]").forEach((sel) => {
+    sel.onchange = () => { state.slots[sel.dataset.track].track = Number(sel.value); };
+  });
+  document.querySelectorAll("[data-clear]").forEach((btn) => {
+    btn.onclick = () => { state.slots[btn.dataset.clear].online = null; renderSlots(); };
+  });
+  const ready = slotReady("primary") && slotReady("secondary");
+  $("onlineMergeBtn").disabled = !ready;
+  $("mergeHint").textContent = ready
+    ? (state.slots.secondary.kind === "none" ? "将只导出主字幕" : "将按页面上的输出样式生成双语字幕")
+    : "先选好主字幕和副字幕";
+}
+
+function buildPick(slot) {
+  const s = state.slots[slot];
+  const offsetMs = Number(slot === "primary" ? $("onlinePrimaryOffset").value : $("onlineSecondaryOffset").value) || 0;
+  if (s.kind === "none") return { kind: "none", offsetMs };
+  if (s.kind === "embedded") return { kind: "embedded", track: s.track, offsetMs };
+  if (!s.online) throw new Error(slot === "primary" ? "请选择主字幕" : "请选择副字幕");
+  return { kind: "online", provider: s.online.provider, id: s.online.id, file: s.online.file, offsetMs };
 }
 
 async function mergeOnline() {
@@ -670,8 +901,6 @@ async function mergeOnline() {
     return;
   }
   try {
-    if ($("onlinePrimaryKind").value === "online") await previewOnlineFile("primary");
-    if ($("onlineSecondaryKind").value === "online") await previewOnlineFile("secondary");
     const snap = await api("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -679,7 +908,7 @@ async function mergeOnline() {
         files: [state.onlineFile.path],
         primaryLang: $("primaryLang").value,
         secondaryLang: $("secondaryLang").value,
-        skipExisting: $("skipExisting").checked,
+        skipExisting: false,
         style: currentStyle(),
         online: {
           primary: buildPick("primary"),
@@ -690,7 +919,8 @@ async function mergeOnline() {
     state.jobId = snap.id;
     $("cancelBtn").disabled = false;
     renderJob(snap);
-    toast("已开始下载并合并");
+    toast("已开始合并，进度见「处理进度」");
+    closeOnline();
   } catch (err) {
     toast(err.message);
   }
@@ -698,16 +928,21 @@ async function mergeOnline() {
 
 $("saveOnlineCfg").onclick = () => saveOnlineConfig().then(() => toast("字幕源配置已保存")).catch((err) => toast(err.message));
 $("onlineSearchBtn").onclick = searchOnline;
+$("onlineQuery").onkeydown = (e) => { if (e.key === "Enter") searchOnline(); };
 $("onlineMergeBtn").onclick = mergeOnline;
-$("onlinePrimaryKind").onchange = () => { refreshOnlinePicks(); if ($("onlinePrimaryKind").value === "online") previewOnlineFile("primary"); };
-$("onlineSecondaryKind").onchange = () => { refreshOnlinePicks(); if ($("onlineSecondaryKind").value === "online") previewOnlineFile("secondary"); };
-$("onlinePrimaryPick").onchange = () => { if ($("onlinePrimaryKind").value === "online") previewOnlineFile("primary"); };
-$("onlineSecondaryPick").onchange = () => { if ($("onlineSecondaryKind").value === "online") previewOnlineFile("secondary"); };
+document.querySelectorAll(".seg button").forEach((btn) => {
+  btn.onclick = () => {
+    const slot = btn.closest(".seg").dataset.slot;
+    const s = state.slots[slot];
+    s.kind = btn.dataset.kind;
+    if (s.kind === "embedded" && s.track == null) s.track = suggestedTrack(state.onlineFile, slot);
+    renderSlots();
+  };
+});
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.onclick = () => showPage(btn.dataset.page);
 });
-$("toggleStyleBtn").onclick = () => $("stylePanel").classList.toggle("hidden");
 $("closeOnlineBtn").onclick = closeOnline;
 $("onlineMask").onclick = closeOnline;
 

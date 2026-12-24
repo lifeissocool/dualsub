@@ -9,6 +9,29 @@ import (
 	"dualsub/internal/subtitle"
 )
 
+// ExtractTracks probes the video and extracts the given text subtitle tracks.
+// onProgress receives a 0..1 fraction.
+func ExtractTracks(ctx context.Context, path string, tracks []int, onProgress func(float64)) (map[int][]subtitle.Cue, error) {
+	probe, err := ProbeContext(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range tracks {
+		tr := findTrack(probe.Tracks, n)
+		if tr == nil {
+			return nil, errString("找不到字幕轨")
+		}
+		if !tr.Text {
+			return nil, errString("图形字幕无法提取为文本")
+		}
+	}
+	return extractSubtitles(ctx, path, probe, tracks, func(p FileProgress) {
+		if onProgress != nil && p.Total > 0 {
+			onProgress(float64(p.Read) / float64(p.Total))
+		}
+	})
+}
+
 func extractSubtitles(ctx context.Context, path string, probe subtitle.ProbeResult, streamIndexes []int, onProgress func(FileProgress)) (map[int][]subtitle.Cue, error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == ".mkv" || ext == ".webm" {

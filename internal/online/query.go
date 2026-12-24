@@ -21,7 +21,10 @@ var (
 func ParseName(input string) ParsedName {
 	raw := strings.TrimSpace(input)
 	base := filepath.Base(raw)
-	name := strings.TrimSuffix(base, filepath.Ext(base))
+	name := base
+	if isMediaExt(filepath.Ext(base)) {
+		name = strings.TrimSuffix(base, filepath.Ext(base))
+	}
 	parsed := ParsedName{Raw: raw, FileName: base, Title: name}
 
 	if m := seasonEpRe.FindStringSubmatch(name); m != nil {
@@ -66,6 +69,15 @@ func ParseName(input string) ParsedName {
 	parsed.Query = cleaned
 	parsed.Title = cleaned
 	return parsed
+}
+
+func isMediaExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".mkv", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".webm", ".wmv", ".flv", ".rmvb",
+		".srt", ".ass", ".ssa", ".vtt", ".sub", ".zip", ".rar", ".7z":
+		return true
+	}
+	return false
 }
 
 func pad2(n int) string {

@@ -23,6 +23,7 @@ const (
 
 type FileState struct {
 	Path     string  `json:"path"`
+	Label    string  `json:"label,omitempty"`
 	Status   Status  `json:"status"`
 	Phase    string  `json:"phase"`
 	Progress float64 `json:"progress"`
@@ -33,6 +34,8 @@ type FileState struct {
 
 type Snapshot struct {
 	ID        string      `json:"id"`
+	Title     string      `json:"title,omitempty"`
+	Kind      string      `json:"kind,omitempty"`
 	Status    Status      `json:"status"`
 	CreatedAt time.Time   `json:"createdAt"`
 	Files     []FileState `json:"files"`
@@ -68,6 +71,161 @@ type Manager struct {
 	subs      map[chan Snapshot]struct{}
 	onlineCfg func() online.Config
 	lookup    func(provider, id string) (online.Candidate, bool)
+	onDone    func(Snapshot)
+}
+
+// OnLegacyDone is called after a classic convert/merge job finishes.
+func (m *Manager) OnLegacyDone(fn func(Snapshot)) { m.onDone = fn }
+
+type TaskItem struct {
+	Key   string
+	Label string
+}
+
+// Report updates the current item's progress (0..1) and message.
+type Report func(progress float64, msg string)
+
+// TaskResult describes the outcome of a single task item.
+type TaskResult struct {
+	Output  string
+	Skipped bool
+	Message string
+}
+
+type TaskFunc func(ctx context.Context, i int, report Report) (TaskResult, error)
+
+// StartTask runs fn for every item sequentially and tracks progress like a regular job.
+func (m *Manager) StartTask(title, kind string, items []TaskItem, fn TaskFunc, onFinish func(Snapshot)) (Snapshot, error) {
+	if len(items) == 0 {
+		return Snapshot{}, fmt.Errorf("没有可处理的项目")
+	}
+	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	ctx, cancel := context.WithCancel(context.Background())
+	files := make([]FileState, len(items))
+	for i, it := range items {
+		files[i] = FileState{Path: it.Key, Label: it.Label, Status: StatusQueued, Message: "等待中"}
+	}
+	snap := Snapshot{ID: id, Title: title, Kind: kind, Status: StatusQueued, CreatedAt: time.Now(), Files: files, Total: len(files), Message: "排队中"}
+	m.mu.Lock()
+	m.jobs[id] = &run{snap: snap, cancel: cancel}
+	m.order = append(m.order, id)
+	m.trimLocked()
+	m.mu.Unlock()
+	m.broadcast(snap)
+	go func() {
+		defer cancel()
+		m.update(id, func(s *Snapshot) { s.Status = StatusRunning; s.Message = "处理中" })
+		for i := range items {
+			if ctx.Err() != nil {
+				m.markCancelled(id)
+				break
+			}
+			m.update(id, func(s *Snapshot) {
+				s.Files[i].Status = StatusRunning
+				s.Files[i].Message = "处理中"
+			})
+			var last time.Time
+			report := func(p float64, msg string) {
+				now := time.Now()
+				if p < 1 && now.Sub(last) < 200*time.Millisecond {
+					return
+				}
+				last = now
+				m.update(id, func(s *Snapshot) {
+					s.Files[i].Progress = p
+					if msg != "" {
+						s.Files[i].Message = msg
+					}
+				})
+			}
+			res, err := runSafe(ctx, i, report, fn)
+			if err != nil && ctx.Err() != nil {
+				m.markCancelled(id)
+				break
+			}
+			m.update(id, func(s *Snapshot) {
+				s.Done++
+				if err != nil {
+					s.Files[i].Status = StatusError
+					s.Files[i].Error = err.Error()
+					s.Files[i].Message = "失败"
+					return
+				}
+				s.Files[i].Status = StatusDone
+				s.Files[i].Progress = 1
+				s.Files[i].Output = res.Output
+				switch {
+				case res.Message != "":
+					s.Files[i].Message = res.Message
+				case res.Skipped:
+					s.Files[i].Message = "已跳过"
+				default:
+					s.Files[i].Message = "完成"
+				}
+			})
+		}
+		if ctx.Err() == nil {
+			m.finish(id)
+		}
+		if onFinish != nil {
+			if s, ok := m.Get(id); ok {
+				onFinish(s)
+			}
+		}
+	}()
+	return snap, nil
+}
+
+func runSafe(ctx context.Context, i int, report Report, fn TaskFunc) (res TaskResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("内部错误: %v", r)
+		}
+	}()
+	return fn(ctx, i, report)
+}
+
+func (m *Manager) markCancelled(id string) {
+	m.update(id, func(s *Snapshot) {
+		s.Status = StatusCancelled
+		s.Message = "已取消"
+		for j := range s.Files {
+			if s.Files[j].Status == StatusQueued || s.Files[j].Status == StatusRunning {
+				s.Files[j].Status = StatusCancelled
+				s.Files[j].Message = "已取消"
+			}
+		}
+	})
+}
+
+func (m *Manager) finish(id string) {
+	m.update(id, func(s *Snapshot) {
+		errCount := 0
+		for _, f := range s.Files {
+			if f.Status == StatusError {
+				errCount++
+			}
+		}
+		if errCount > 0 {
+			s.Status = StatusError
+			s.Message = fmt.Sprintf("完成，%d 个失败", errCount)
+		} else {
+			s.Status = StatusDone
+			s.Message = "全部完成"
+		}
+	})
+}
+
+// trimLocked keeps the job history bounded.
+func (m *Manager) trimLocked() {
+	for len(m.order) > 60 {
+		old := m.order[0]
+		if r, ok := m.jobs[old]; ok && (r.snap.Status == StatusQueued || r.snap.Status == StatusRunning) {
+			break
+		}
+		delete(m.jobs, old)
+		m.order = m.order[1:]
+	}
 }
 
 func (m *Manager) SetOnline(cfg func() online.Config, lookup func(provider, id string) (online.Candidate, bool)) {
@@ -143,9 +301,17 @@ func (m *Manager) Start(req Request) (Snapshot, error) {
 	m.mu.Lock()
 	m.jobs[id] = &run{snap: snap, cancel: cancel}
 	m.order = append(m.order, id)
+	m.trimLocked()
 	m.mu.Unlock()
 	m.broadcast(snap)
-	go m.execute(ctx, id, req)
+	go func() {
+		m.execute(ctx, id, req)
+		if m.onDone != nil {
+			if s, ok := m.Get(id); ok {
+				m.onDone(s)
+			}
+		}
+	}()
 	return snap, nil
 }
 

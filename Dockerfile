@@ -2,12 +2,13 @@
 
 FROM golang:1.22-alpine AS build
 WORKDIR /src
+ENV GOPROXY=https://goproxy.cn,direct
 COPY go.mod ./
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/dualsub .
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates ffmpeg tzdata
+RUN apk add --no-cache ca-certificates ffmpeg tzdata libarchive-tools
 COPY --from=build /out/dualsub /usr/local/bin/dualsub
 
 ENV DUALSUB_ADDR=:8787 \

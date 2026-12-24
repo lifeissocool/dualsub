@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>字幕库原型 · 双语字幕</title>
+<style>
+:root {
+  --bg: #eef2f6; --sidebar: #10231f; --panel: #ffffff; --ink: #17212b; --muted: #667085;
+  --line: #e4e7ec; --accent: #0f766e; --accent-soft: #e6f4f1; --warn: #b45309; --danger: #b42318;
+  --ok: #067647; --shadow: 0 10px 30px rgba(16, 35, 31, 0.08);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font-family: "PingFang SC", "Noto Sans SC", sans-serif; background: var(--bg); color: var(--ink); font-size: 14px; }
+.proto-banner { position: fixed; top: 0; left: 0; right: 0; height: 26px; z-index: 60; background: #fff7e6; color: #8a5300; font-size: 12px; display: grid; place-items: center; border-bottom: 1px solid #f3dfb8; }
+.app { display: grid; grid-template-columns: 220px 1fr; height: 100%; padding-top: 26px; }
+.sidebar { background: var(--sidebar); color: #e8f3f0; padding: 22px 14px; display: flex; flex-direction: column; gap: 22px; }
+.brand { display: flex; gap: 12px; align-items: center; padding: 0 8px; }
+.brand-mark { width: 40px; height: 40px; border-radius: 12px; background: #1f8a7a; display: grid; place-items: center; font-weight: 700; }
+.brand strong, .brand span { display: block; }
+.brand span { color: #9fb8b2; font-size: 12px; margin-top: 2px; }
+.nav { display: grid; gap: 6px; }
+.nav-btn { display: flex; justify-content: space-between; align-items: center; text-align: left; background: transparent; color: #d5e6e2; border: 0; border-radius: 12px; padding: 11px 14px; }
+.nav-btn.active, .nav-btn:hover { background: rgba(255,255,255,.08); color: white; }
+.nav-sep { height: 1px; background: rgba(255,255,255,.08); margin: 6px 8px; }
+.badge { background: #1f8a7a; color: #fff; border-radius: 999px; font-size: 11px; padding: 1px 8px; }
+.sidebar-foot { margin-top: auto; padding: 0 8px; line-height: 1.6; color: #9fb8b2; font-size: 12px; }
+.workspace { padding: 20px 24px 40px; overflow: auto; }
+.page { display: grid; gap: 16px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+h1 { margin: 0 0 6px; font-size: 24px; }
+h2 { margin: 0; font-size: 17px; }
+p { margin: 0; color: var(--muted); }
+select, input, button { font: inherit; border: 1px solid var(--line); background: white; border-radius: 10px; padding: 8px 10px; color: var(--ink); }
+input[type="checkbox"], input[type="radio"] { padding: 0; border: 0; margin: 0; width: 15px; height: 15px; accent-color: var(--accent); }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; white-space: nowrap; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0 2px; font-size: 12px; }
+button.danger { color: var(--danger); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 18px; box-shadow: var(--shadow); }
+.muted { color: var(--muted); font-size: 12px; }
+.empty { color: var(--muted); padding: 24px 16px; text-align: center; }
+.hidden { display: none !important; }
+.chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+.chip { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #eef2f6; color: #344054; font-size: 12px; line-height: 18px; white-space: nowrap; font-weight: 400; }
+.chip.ok { background: #e8f8ef; color: var(--ok); }
+.chip.warn { background: #fff4e5; color: var(--warn); }
+.chip.danger { background: #fdecea; color: var(--danger); }
+.chip.accent { background: var(--accent-soft); color: var(--accent); }
+.chip.muted { background: #f4f5f7; color: var(--muted); }
+.chip.emb { background: #eef4ff; color: #3538cd; }
+
+.running { display: flex; align-items: center; gap: 8px; background: var(--accent-soft); color: var(--accent); border-radius: 12px; padding: 8px 12px; font-size: 13px; }
+.lib { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }
+.works-col { display: grid; gap: 10px; }
+.filters { display: flex; gap: 6px; }
+.filters button { border-radius: 999px; padding: 4px 12px; font-size: 12px; }
+.filters button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.work-item { text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: grid; gap: 6px; width: 100%; }
+.work-item:hover { border-color: #b7e0d8; }
+.work-item.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.work-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.work-title { font-weight: 600; font-size: 15px; }
+.bar { height: 6px; background: #eceff3; border-radius: 999px; overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.detail { display: grid; gap: 14px; }
+.detail-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.detail-head h2 { font-size: 20px; }
+.detail-head h2 .muted { font-size: 13px; font-weight: 400; margin-left: 6px; }
+.paths { margin-top: 6px; display: grid; gap: 2px; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tab { border-radius: 999px; padding: 5px 14px; font-size: 13px; }
+.tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.spacer { flex: 1; }
+.menu-wrap { position: relative; }
+.menu { position: absolute; top: calc(100% + 6px); left: 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 6px; display: grid; width: 280px; z-index: 5; }
+.menu button { border: 0; text-align: left; border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; }
+.menu button:hover { background: #f4faf8; }
+.menu small { color: var(--muted); font-size: 12px; }
+.scope { font-size: 12px; color: var(--muted); }
+.table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+th { color: var(--muted); font-weight: 600; background: #f8fafb; }
+th.pick, td.pick { width: 36px; padding-right: 0; }
+td.right { text-align: right; }
+tr.sel td { background: #f5fbf9; }
+tr.dim td { color: var(--muted); }
+.ep-link { border: 0; background: none; padding: 0; text-align: left; display: grid; gap: 2px; }
+.ep-code { font-weight: 600; font-size: 13px; }
+.ep-title { font-size: 12px; color: var(--muted); }
+.subchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.subchip { font-size: 12px; border-radius: 6px; padding: 2px 7px; background: #f2f4f7; color: #344054; white-space: nowrap; display: inline-flex; gap: 4px; align-items: center; }
+.subchip.emb { background: #eef4ff; color: #3538cd; }
+.subchip.bi { background: #e8f8ef; color: var(--ok); }
+.pin { font-style: normal; font-size: 10px; background: var(--accent); color: #fff; border-radius: 4px; padding: 0 4px; }
+
+.mask { position: fixed; inset: 0; background: rgba(16,35,31,.35); z-index: 20; }
+.drawer { position: fixed; top: 26px; right: 0; bottom: 0; width: min(620px, 100%); background: white; z-index: 21; display: flex; flex-direction: column; box-shadow: -16px 0 40px rgba(16,35,31,.16); }
+.drawer-head, .drawer-foot { padding: 16px 18px; display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.drawer-head { border-bottom: 1px solid var(--line); }
+.drawer-foot { border-top: 1px solid var(--line); }
+.drawer-title { min-width: 0; flex: 1; }
+.drawer-title h2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.drawer-title p { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drawer-body { padding: 16px 18px; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 10px; align-content: start; flex: 1; }
+.section-title { font-size: 13px; font-weight: 600; display: flex; gap: 6px; align-items: baseline; }
+.sub-card { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 7px; }
+.sub-card.on { border-color: #9ad7c9; background: #fbfefd; }
+.sub-name { font-size: 13px; word-break: break-all; }
+.sample { font-size: 12px; color: #475467; background: #f6f7f9; border-radius: 8px; padding: 6px 8px; line-height: 1.5; }
+.sample div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loc { line-height: 1.5; word-break: break-all; }
+
+.modal { position: fixed; inset: 26px 0 0 0; z-index: 30; display: grid; place-items: center; padding: 20px; background: rgba(16,35,31,.35); }
+.modal-card { background: #fff; border-radius: 18px; width: min(760px, 100%); max-height: calc(100vh - 66px); display: flex; flex-direction: column; box-shadow: 0 30px 80px rgba(16,35,31,.25); }
+.modal-card.wide { width: min(1040px, 100%); }
+.modal-head, .modal-foot { padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.modal-head { border-bottom: 1px solid var(--line); align-items: flex-start; }
+.modal-head p { margin-top: 4px; font-size: 13px; }
+.modal-foot { border-top: 1px solid var(--line); }
+.modal-body { padding: 16px 20px; overflow: auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 14px; align-content: start; flex: 1; min-height: 0; }
+.search-row { display: flex; gap: 8px; }
+.search-row input { flex: 1; min-width: 0; }
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 16px; align-items: start; }
+.pick-list { display: grid; gap: 8px; }
+.pick { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; text-align: left; background: #fff; display: grid; gap: 5px; width: 100%; }
+.pick:hover { border-color: #b7e0d8; }
+.pick.active { border-color: var(--accent); background: #f7fbfa; box-shadow: 0 0 0 3px var(--accent-soft); }
+.pick:disabled { opacity: .55; }
+.pick-title { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.release { font-size: 12px; color: var(--muted); word-break: break-all; line-height: 1.4; }
+.prov { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 6px; background: #eef2f6; color: #344054; }
+.prov-Assrt { background: #fdf2e9; color: #b54708; }
+.prov-OpenSubtitles { background: #eef4ff; color: #3538cd; }
+.prov-SubDL { background: #f4ebff; color: #6941c6; }
+.pane { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: #fbfcfd; }
+.vers { display: grid; gap: 6px; }
+.ver { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; cursor: pointer; background: #fff; }
+.ver.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.ver input { margin-top: 3px; }
+.ver > div { display: grid; gap: 5px; min-width: 0; flex: 1; }
+.ver-title { font-size: 13px; font-weight: 600; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.map td { font-size: 12px; padding: 7px 8px; }
+.mono { font-family: ui-monospace, Menlo, monospace; font-size: 11px; word-break: break-all; }
+.mono.to { color: var(--accent); margin-top: 2px; }
+.rule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.slot { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 8px; background: #fbfcfd; }
+.slot-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.slot select { width: 100%; }
+.opts { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.check { color: var(--ink); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+.field { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.field select { padding: 5px 8px; }
+.note { font-size: 12px; color: var(--muted); background: #f6f7f9; border-radius: 10px; padding: 8px 10px; line-height: 1.6; }
+.note.warn { background: #fff7e6; color: var(--warn); }
+.miss { color: var(--danger); font-size: 12px; }
+.summary { display: flex; gap: 6px; flex-wrap: wrap; }
+.gloss { display: grid; gap: 6px; }
+.gloss-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+.gloss-row input { padding: 5px 8px; font-size: 13px; }
+.browse-path { display: flex; gap: 8px; align-items: center; }
+.browse-path input { flex: 1; }
+
+.job { padding: 14px 16px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.job:last-child { border-bottom: 0; }
+.job-row { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.form { display: grid; gap: 12px; margin-top: 12px; }
+.form label.f { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.form input, .form select { width: 100%; }
+.src-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.src-row:last-child { border-bottom: 0; }
+.style-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.style-grid input[type="color"] { height: 38px; padding: 4px; }
+.style-preview { background: #111827; color: #fff; border-radius: 12px; padding: 18px 14px; text-align: center; min-height: 86px; display: grid; place-content: center; gap: 4px; }
+.preview-line { line-height: 1.45; text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: #17212b; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; z-index: 70; box-shadow: var(--shadow); max-width: 80vw; }
+@media (max-width: 1000px) {
+  .lib, .split, .rule-grid, .settings-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="proto-banner">界面原型：数据都是模拟的，操作不会读写真实文件</div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">双</div>
+      <div><strong>双语字幕</strong><span>NAS 字幕管理</span></div>
+    </div>
+    <nav class="nav">
+      <button class="nav-btn" data-act="nav" data-arg="library">字幕库</button>
+      <button class="nav-btn" data-act="nav" data-arg="tasks">任务 <span id="jobBadge" class="badge hidden"></span></button>
+      <div class="nav-sep"></div>
+      <button class="nav-btn" data-act="nav" data-arg="advanced">转换合并（高级）</button>
+      <button class="nav-btn" data-act="nav" data-arg="settings">设置</button>
+    </nav>
+    <div class="sidebar-foot">日常在「字幕库」里按作品处理；按目录批量扫描内封轨仍可用「转换合并」。</div>
+  </aside>
+  <main class="workspace" id="workspace"></main>
+</div>
+<div id="mask" class="mask hidden"></div>
+<aside id="drawer" class="drawer hidden"></aside>
+<div id="modal" class="modal hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const pad = (n) => String(n).padStart(2, "0");
+const LANG = { bi: "中英双语", "bi-tw": "繁英双语", zh: "简体中文", "zh-tw": "繁体中文", en: "英文" };
+const SHORT = { bi: "中英", "bi-tw": "繁英", zh: "中", "zh-tw": "繁", en: "英" };
+const SUFFIX = { bi: "chs-eng", "bi-tw": "cht-eng", zh: "chs", "zh-tw": "cht", en: "eng" };
+const isBi = (l) => l === "bi" || l === "bi-tw";
+const isZh = (l) => l === "zh" || l === "zh-tw";
+const langIs = (l, want) => (want === "zh" ? isZh(l) : l === want);
+let uid = 1;
+const emb = (lang, track, label, cues = 830) => ({ id: uid++, kind: "embedded", lang, track, label, fmt: "srt", cues, origin: "内封" });
+const file = (lang, origin, fmt = "srt", beside = false, cues = 830) => ({ id: uid++, kind: "file", lang, origin, fmt, beside, cues });
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+
+const WORKS = [
+  {
+    id: "st", title: "怪奇物语", en: "Stranger Things", year: 2016, type: "tv", slug: "Stranger.Things",
+    rel: "2160p.NF.WEB-DL.DDP5.1.H.265-BlackTV", dir: "/videos/剧集/怪奇物语",
+    samples: { zh: ["喷火 今晚 但那...", "太快了 我知道 无论他们在颠倒世界里做什么"], en: ["A burn? Tonight? But that's--", "Too soon, I know. Whatever they're doing in the Upside Down..."] },
+    gloss: [["Eleven", "小十一"], ["Hopper", "霍普"], ["Upside Down", "颠倒世界"], ["Hawkins", "霍金斯"]],
+    seasons: [
+      { no: 4, eps: range(1, 9).map((i) => ({ no: i, title: `第 ${i} 章`, subs: [emb("zh", 3, "#3 chi · Simplified"), emb("en", 2, "#2 eng · English"), file("bi", "合并", "ass", true)] })) },
+      { no: 5, eps: [
+        { no: 1, title: "第一章：爬行", subs: [emb("zh", 3, "#3 chi · Simplified"), emb("en", 2, "#2 eng · English"), file("bi", "Assrt", "ass", true, 837)] },
+        { no: 2, title: "第二章：消失", subs: [emb("zh", 3, "#3 chi · Simplified"), emb("en", 2, "#2 eng · English")] },
+        { no: 3, title: "第三章：转弯", subs: [emb("en", 2, "#2 eng · English"), file("zh", "Assrt", "srt", false, 812)] },
+        { no: 4, title: "第四章：巫师", subs: [emb("en", 2, "#2 eng · English")] },
+        { no: 5, title: "第五章：冲击", subs: [file("en", "本地导入", "srt", true, 790)] },
+        { no: 6, title: "第六章：逃离", subs: [] },
+        { no: 7, title: "第七章：桥", subs: [] },
+        { no: 8, title: "第八章：颠倒之地", subs: [] },
+      ] },
+    ],
+  },
+  {
+    id: "bm", title: "黑镜", en: "Black Mirror", year: 2011, type: "tv", slug: "Black.Mirror",
+    rel: "1080p.NF.WEB-DL.DDP5.1.H.264", dir: "/videos/剧集/黑镜",
+    samples: { zh: ["你确定要这么做吗？", "系统已经上线了"], en: ["Are you sure you want to do this?", "The system is already live."] },
+    gloss: [["Rivermind", "河心公司"]],
+    seasons: [{ no: 7, eps: ["普通人", "贝特诺尔", "酒店幻梦", "玩物", "尤洛吉", "卡利斯特号：进入无限"].map((t, i) => ({ no: i + 1, title: t, subs: [emb("en", 2, "#2 eng · English", 640)] })) }],
+  },
+  {
+    id: "tb", title: "三体", en: "3 Body Problem", year: 2024, type: "tv", slug: "3.Body.Problem",
+    rel: "2160p.NF.WEB-DL.DDP5.1.H.265", dir: "/videos/剧集/三体",
+    samples: { zh: ["你相信科学吗？", "倒计时还在继续"], en: ["Do you believe in science?", "The countdown is still going."] },
+    gloss: [["San-Ti", "三体人"], ["Sophon", "智子"]],
+    seasons: [{ no: 1, eps: range(1, 8).map((i) => ({ no: i, title: `第 ${i} 集`, subs: i <= 6 ? [emb("zh", 3, "#3 chi · Simplified"), emb("en", 2, "#2 eng · English"), file("bi", "合并", "ass", true)] : [emb("zh", 3, "#3 chi · Simplified"), emb("en", 2, "#2 eng · English")] })) }],
+  },
+  {
+    id: "dune", title: "沙丘：第二部", en: "Dune Part Two", year: 2024, type: "movie", slug: "Dune.Part.Two",
+    rel: "2160p.WEB-DL.DDP5.1.Atmos.H.265", dir: "/videos/电影",
+    samples: { zh: ["愿你的刀刃崩裂", "我们是厄拉科斯的子民"], en: ["May thy knife chip and shatter.", "We are the people of Arrakis."] },
+    gloss: [["Arrakis", "厄拉科斯"], ["Fremen", "弗雷曼人"]],
+    seasons: [{ no: 0, eps: [{ no: 1, title: "正片", subs: [emb("en", 3, "#3 eng · English", 1650), file("zh", "OpenSubtitles", "srt", false, 1602)] }] }],
+  },
+];
+
+const ONLINE = {
+  "st-5": [
+    { prov: "Assrt", title: "怪奇物语 第五季 Stranger Things (2025)", release: "Stranger.Things.S05.2160p.NF.WEB-DL.DDP5.1.Atmos.H.265 简繁英双语", eps: range(1, 8), downloads: 1823,
+      versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }, { key: "简体&英文", lang: "bi", fmt: "srt" }, { key: "繁体&英文", lang: "bi-tw", fmt: "ass" }, { key: "简体", lang: "zh", fmt: "srt" }, { key: "英文", lang: "en", fmt: "srt" }] },
+    { prov: "Assrt", title: "怪奇物语 第五季", release: "怪奇物语S5-PART1 E01-E04 特效字幕", eps: range(1, 4), downloads: 655,
+      versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }] },
+    { prov: "SubDL", title: "Stranger Things - Fifth Season", release: "Stranger.Things.S05.1080p.NF.WEB-DL", eps: range(1, 8), downloads: 4210,
+      versions: [{ key: "English", lang: "en", fmt: "srt" }] },
+    { prov: "OpenSubtitles", title: "Stranger Things S05E03", release: "Stranger.Things.S05E03.Chapter.Three.1080p.NF.WEB-DL", eps: [3], downloads: 312,
+      versions: [{ key: "zh-CN", lang: "zh", fmt: "srt" }] },
+  ],
+  "tb-1": [
+    { prov: "Assrt", title: "三体 第一季 3 Body Problem (2024)", release: "3.Body.Problem.S01.2160p.NF.WEB-DL 简英双语", eps: range(1, 8), downloads: 2902,
+      versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }, { key: "简体", lang: "zh", fmt: "srt" }] },
+  ],
+  "dune-0": [
+    { prov: "Assrt", title: "沙丘2 Dune: Part Two (2024)", release: "Dune.Part.Two.2024.2160p.WEB-DL 简英双语", eps: [1], downloads: 5320,
+      versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }, { key: "简体&英文", lang: "bi", fmt: "srt" }] },
+  ],
+};
+
+const LOCAL = [
+  { name: "Stranger.Things.S05.简繁英字幕.zip", type: "zip · 1.2 MB", work: "st", season: 5, eps: range(1, 8), versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }, { key: "英文", lang: "en", fmt: "srt" }] },
+  { name: "Black.Mirror.S07.chs.rar", type: "rar · 380 KB", work: "bm", season: 7, eps: range(1, 3), versions: [{ key: "简体", lang: "zh", fmt: "srt" }] },
+  { name: "Dune.Part.Two.2024.chs-eng.ass", type: "ass · 156 KB", work: "dune", season: 0, eps: [1], versions: [{ key: "简体&英文", lang: "bi", fmt: "ass" }] },
+  { name: "3.Body.Problem.S01.简体.zip", type: "zip · 640 KB", work: "tb", season: 1, eps: range(1, 8), versions: [{ key: "简体", lang: "zh", fmt: "srt" }] },
+];
+
+const S = {
+  page: "library", workId: "st", seasonNo: 5, selected: new Set(), filter: "all", jobs: [], drawerEp: null, menu: false,
+  settings: {
+    libRoot: "/volume1/字幕库", beside: true, naming: "chs-eng", conflict: "overwrite", primary: "zh", secondary: "en", format: "ass",
+    style: { order: "primary-first", fontSize: 22, primaryColor: "#ffffff", secondaryColor: "#ffe08a", colorEnabled: true, primaryBold: false, secondaryBold: false, outline: true },
+    ai: { base: "https://api.deepseek.com/v1", model: "deepseek-chat", key: "sk-••••••••3f9a", batch: 40, conc: 2, glossary: true },
+  },
+};
+let M = null;
+
+const work = () => WORKS.find((w) => w.id === S.workId);
+const season = () => work().seasons.find((s) => s.no === S.seasonNo) || work().seasons[0];
+const isMovie = (w = work()) => w.type === "movie";
+const scopeEps = () => { const eps = season().eps; return S.selected.size ? eps.filter((e) => S.selected.has(e.no)) : eps; };
+const scopeText = () => isMovie() ? "整部影片" : S.selected.size ? `已选 ${S.selected.size} 集` : `整季 ${season().eps.length} 集`;
+const seasonLabel = (w = work(), s = season()) => isMovie(w) ? w.title : `${w.title} S${pad(s.no)}`;
+const epCode = (w, s, e) => isMovie(w) ? "正片" : `E${pad(e.no)}`;
+const videoName = (w, s, e) => isMovie(w) ? `${w.slug}.${w.year}.${w.rel}.mkv` : `${w.slug}.S${pad(s.no)}E${pad(e.no)}.${w.rel}.mkv`;
+const stem = (w, s, e) => videoName(w, s, e).replace(/\.mkv$/, "");
+const subFileName = (w, s, e, x) => `${stem(w, s, e)}.${SUFFIX[x.lang]}.${x.fmt}`;
+const libDir = (w, s) => `${S.settings.libRoot}/${w.title} (${w.year})/${s && !isMovie(w) ? `S${pad(s.no)}/` : ""}`;
+const packFile = (w, s, e, v) => `${w.slug}.${isMovie(w) ? w.year : `S${pad(s.no)}E${pad(e.no)}`}.${v.key}.${v.fmt}`;
+const langChip = (l) => `<span class="chip ${isBi(l) ? "ok" : ""}">${LANG[l]}</span>`;
+const subLabel = (x) => `${x.kind === "embedded" ? "内封" : x.origin} · ${LANG[x.lang]}`;
+const coverText = (eps) => {
+  if (!eps.length) return "";
+  const contiguous = eps.every((n, i) => i === 0 || n === eps[i - 1] + 1);
+  return contiguous && eps.length > 1 ? `E${pad(eps[0])}–E${pad(eps[eps.length - 1])}` : eps.map((n) => `E${pad(n)}`).join("、");
+};
+function samples(w, lang) {
+  if (isBi(lang)) return w.samples.zh.map((z, i) => `${z} / ${w.samples.en[i]}`);
+  return isZh(lang) ? w.samples.zh : w.samples.en;
+}
+
+function status(e) {
+  if (e.subs.some((x) => isBi(x.lang))) return { k: "done", t: "已有双语", c: "ok" };
+  const zh = e.subs.some((x) => isZh(x.lang)), en = e.subs.some((x) => x.lang === "en");
+  if (zh && en) return { k: "merge", t: "可合并", c: "accent" };
+  if (zh) return { k: "zh", t: "只有中文", c: "warn" };
+  if (en) return { k: "en", t: "只有英文", c: "warn" };
+  return { k: "none", t: "无字幕", c: "danger" };
+}
+function workStats(w) {
+  let total = 0, done = 0;
+  w.seasons.forEach((s) => s.eps.forEach((e) => { total++; if (status(e).k === "done") done++; }));
+  return { total, done };
+}
+function pickSub(e, rule, lang) {
+  const cands = e.subs.filter((x) => !isBi(x.lang) && langIs(x.lang, lang));
+  if (rule === "auto") return cands.find((x) => x.kind === "embedded") || cands[0] || null;
+  return cands.find((x) => `${x.kind}|${x.origin}|${x.lang}` === rule) || null;
+}
+function groupOptions(eps, lang) {
+  const map = new Map();
+  eps.forEach((e) => e.subs.filter((x) => !isBi(x.lang) && langIs(x.lang, lang)).forEach((x) => {
+    const key = `${x.kind}|${x.origin}|${x.lang}`;
+    if (!map.has(key)) map.set(key, { key, label: x.kind === "embedded" ? `内封 · ${LANG[x.lang]}` : `外挂 · ${LANG[x.lang]}（${x.origin}）`, eps: new Set() });
+    map.get(key).eps.add(e.no);
+  }));
+  return [...map.values()];
+}
+function addSub(e, x) {
+  e.subs = e.subs.filter((o) => !(o.kind === "file" && o.lang === x.lang && o.fmt === x.fmt));
+  if (x.beside) e.subs.forEach((o) => { if (o.kind === "file" && SUFFIX[o.lang] === SUFFIX[x.lang] && o.fmt === x.fmt) o.beside = false; });
+  e.subs.push(x);
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), 2600);
+}
+
+function addJob(title, detail, total, unit, onDone) {
+  S.jobs.unshift({ id: uid++, title, detail, done: 0, total: Math.max(1, total), unit, status: "running", onDone, at: new Date() });
+  render();
+}
+setInterval(() => {
+  let finished = false, any = false;
+  S.jobs.forEach((j) => {
+    if (j.status !== "running") return;
+    any = true;
+    j.done = Math.min(j.total, j.done + Math.max(1, Math.round(j.total * 0.18)));
+    if (j.done >= j.total) { j.status = "done"; j.onDone && j.onDone(); finished = true; toast(`完成：${j.title}`); }
+  });
+  if (!any) return;
+  if (finished || S.page === "tasks") render(); else renderBadge();
+}, 700);
+
+function renderBadge() {
+  const n = S.jobs.filter((j) => j.status === "running").length;
+  $("jobBadge").textContent = n;
+  $("jobBadge").classList.toggle("hidden", !n);
+}
+
+function render() {
+  document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.arg === S.page));
+  renderBadge();
+  const view = { library: viewLibrary, tasks: viewTasks, advanced: viewAdvanced, settings: viewSettings }[S.page];
+  $("workspace").innerHTML = view();
+  if (S.drawerEp != null) drawDrawer();
+}
+
+function viewLibrary() {
+  const w = work(), s = season();
+  const running = S.jobs.filter((j) => j.status === "running").length;
+  const list = WORKS.filter((x) => {
+    const st = workStats(x);
+    return S.filter === "all" || (S.filter === "todo" ? st.done < st.total : st.done === st.total);
+  }).map((x) => {
+    const st = workStats(x);
+    return `<button class="work-item ${x.id === w.id ? "active" : ""}" data-act="work" data-arg="${x.id}">
+      <div class="work-top"><span class="work-title">${x.title}</span><span class="muted">${isMovie(x) ? "电影" : `剧集 · ${x.seasons.length} 季`}</span></div>
+      <div class="muted">${x.en} · ${x.year}</div>
+      <div class="bar"><span style="width:${Math.round((st.done / st.total) * 100)}%"></span></div>
+      <div class="muted">${isMovie(x) ? (st.done ? "已有双语" : "还没有双语") : `双语 ${st.done}/${st.total} 集`}</div>
+    </button>`;
+  }).join("") || `<div class="empty">没有符合条件的作品</div>`;
+
+  const counts = {};
+  s.eps.forEach((e) => { const st = status(e); counts[st.t] = counts[st.t] || { n: 0, c: st.c }; counts[st.t].n++; });
+  const statChips = Object.entries(counts).map(([t, v]) => `<span class="chip ${v.c}">${t} ${v.n}</span>`).join("");
+  const tabs = isMovie(w) ? "" : `<div class="tabs">${w.seasons.map((x) => `<button class="tab ${x.no === s.no ? "active" : ""}" data-act="season" data-arg="${x.no}">S${pad(x.no)} · ${x.eps.length} 集</button>`).join("")}</div>`;
+  const allSel = S.selected.size === s.eps.length;
+  const rows = s.eps.map((e) => {
+    const st = status(e);
+    return `<tr class="${S.selected.has(e.no) ? "sel" : ""}">
+      ${isMovie(w) ? "" : `<td class="pick"><input type="checkbox" data-chg="sel" data-arg="${e.no}" ${S.selected.has(e.no) ? "checked" : ""} aria-label="选择 ${epCode(w, s, e)}" /></td>`}
+      <td><button class="ep-link" data-act="ep" data-arg="${e.no}"><span class="ep-code">${epCode(w, s, e)}</span><span class="ep-title">${e.title}</span></button></td>
+      <td><span class="chip ${st.c}">${st.t}</span></td>
+      <td><div class="subchips">${e.subs.map(subChip).join("") || `<span class="muted">—</span>`}</div></td>
+      <td class="right"><button class="sm" data-act="ep" data-arg="${e.no}">详情</button></td>
+    </tr>`;
+  }).join("");
+
+  return `<section class="page">
+    <header class="page-head">
+      <div><h1>字幕库</h1><p>所有字幕按「作品 / 季 / 集」存进字幕库目录；选中的那份同时复制到视频旁，播放器直接加载。</p></div>
+      <div class="toolbar"><span class="muted">上次扫描：10 分钟前</span><button data-act="rescan">扫描媒体库</button></div>
+    </header>
+    ${running ? `<div class="running">${running} 个任务进行中 <button class="link" data-act="nav" data-arg="tasks">查看进度</button></div>` : ""}
+    <div class="lib">
+      <div class="works-col">
+        <div class="filters">
+          ${[["all", "全部"], ["todo", "需要处理"], ["done", "已完成"]].map(([k, t]) => `<button class="${S.filter === k ? "active" : ""}" data-act="filter" data-arg="${k}">${t}</button>`).join("")}
+        </div>
+        ${list}
+      </div>
+      <section class="card detail">
+        <div class="detail-head">
+          <div>
+            <h2>${w.title}<span class="muted">${w.en} · ${w.year}</span></h2>
+            <div class="paths muted"><span>视频：${w.dir}</span><span>字幕库：${libDir(w)}</span></div>
+          </div>
+          <div class="chips">${statChips}</div>
+        </div>
+        ${tabs}
+        <div class="toolbar">
+          <div class="menu-wrap">
+            <button data-act="getMenu">获取字幕 ▾</button>
+            ${S.menu ? `<div class="menu">
+              <button data-act="extract"><span>提取内封字幕</span><small>把视频里的文本字幕轨保存成外挂文件</small></button>
+              <button data-act="online"><span>${isMovie(w) ? "在线搜索" : "在线搜索本季"}</span><small>${isMovie(w) ? "选一个结果和版本，按视频名保存" : "整包下载，自动对应到每一集并按视频名保存"}</small></button>
+              <button data-act="import"><span>导入本地文件</span><small>从 NAS 选字幕文件或压缩包，自动解压、对应、改名</small></button>
+            </div>` : ""}
+          </div>
+          <button data-act="merge">合并双语</button>
+          <button data-act="ai">AI 翻译</button>
+          <span class="spacer"></span>
+          <span class="scope">作用于：${scopeText()}${S.selected.size ? ` <button class="link" data-act="clearSel">清除选择</button>` : ""}</span>
+          <button class="primary" data-act="oneclick">一键双语</button>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr>${isMovie(w) ? "" : `<th class="pick"><input type="checkbox" data-chg="selAll" ${allSel ? "checked" : ""} aria-label="全选" /></th>`}<th>集</th><th>状态</th><th>已有字幕</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </section>
+    </div>
+  </section>`;
+}
+
+function subChip(x) {
+  const cls = isBi(x.lang) ? "bi" : x.kind === "embedded" ? "emb" : "";
+  return `<span class="subchip ${cls}">${SHORT[x.lang]} · ${x.kind === "embedded" ? "内封" : x.origin}${x.beside ? `<i class="pin" title="已放到视频旁">视频旁</i>` : ""}</span>`;
+}
+
+function openDrawer(no) {
+  S.drawerEp = no;
+  $("mask").classList.remove("hidden");
+  $("drawer").classList.remove("hidden");
+  drawDrawer();
+}
+function closeDrawer() {
+  S.drawerEp = null;
+  $("mask").classList.add("hidden");
+  $("drawer").classList.add("hidden");
+}
+function drawDrawer() {
+  const w = work(), s = season(), e = s.eps.find((x) => x.no === S.drawerEp);
+  if (!e) return closeDrawer();
+  const st = status(e);
+  const list = [...e.subs].sort((a, b) => (isBi(b.lang) - isBi(a.lang)) || (b.beside - a.beside)).map((x) => subCard(w, s, e, x)).join("");
+  $("drawer").innerHTML = `
+    <div class="drawer-head">
+      <div class="drawer-title">
+        <h2>${isMovie(w) ? w.title : `${epCode(w, s, e)} · ${e.title}`} <span class="chip ${st.c}">${st.t}</span></h2>
+        <p class="muted" title="${videoName(w, s, e)}">${videoName(w, s, e)}</p>
+      </div>
+      <button class="sm" data-act="closeDrawer">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <div class="section-title">这一集的字幕 <span class="muted">${e.subs.length} 份</span></div>
+      ${list || `<div class="empty">还没有字幕，用下方按钮获取。</div>`}
+    </div>
+    <div class="drawer-foot">
+      <div class="toolbar">
+        <button class="sm" data-act="epScope" data-arg="online">在线搜索${isMovie(w) ? "" : "本集"}</button>
+        <button class="sm" data-act="epScope" data-arg="import">导入本地文件</button>
+        <button class="sm" data-act="epScope" data-arg="merge">合并双语</button>
+        <button class="sm" data-act="epScope" data-arg="ai">AI 翻译</button>
+      </div>
+    </div>`;
+}
+function subCard(w, s, e, x) {
+  const name = x.kind === "embedded" ? `内封轨 ${x.label}` : subFileName(w, s, e, x);
+  const loc = x.kind === "embedded" ? "在视频文件里" : `字幕库：${libDir(w, s)}${name}${x.beside ? `<br>视频旁：${w.dir}/${name}` : ""}`;
+  const acts = x.kind === "embedded"
+    ? `<button class="sm" data-act="extractOne" data-arg="${x.id}">提取到字幕库</button>`
+    : `${x.beside ? `<button class="sm" data-act="besideOff" data-arg="${x.id}">从视频旁移除</button>` : `<button class="sm primary" data-act="besideOn" data-arg="${x.id}">放到视频旁</button>`}
+       <button class="sm danger" data-act="delSub" data-arg="${x.id}">删除</button>`;
+  return `<div class="sub-card ${x.beside ? "on" : ""}">
+    <div class="sub-name">${name}</div>
+    <div class="chips">${langChip(x.lang)}<span class="chip">${x.fmt.toUpperCase()}</span><span class="chip muted">${x.cues} 条</span>
+      <span class="chip ${x.kind === "embedded" ? "emb" : ""}">${x.kind === "embedded" ? "内封" : `来源：${x.origin}`}</span>${x.beside ? `<span class="chip ok">已在视频旁</span>` : ""}</div>
+    <div class="sample">${samples(w, x.lang).map((t) => `<div>${t}</div>`).join("")}</div>
+    <div class="loc muted">${loc}</div>
+    <div class="toolbar">${acts}</div>
+  </div>`;
+}
+function findSub(id) {
+  for (const e of season().eps) { const x = e.subs.find((o) => o.id === id); if (x) return { e, x }; }
+  return {};
+}
+
+function openModal(m) { M = m; $("modal").classList.remove("hidden"); drawModal(); }
+function closeModal() { M = null; $("modal").classList.add("hidden"); $("modal").innerHTML = ""; }
+function drawModal() {
+  if (!M) return;
+  const prev = $("modal").querySelector(".modal-body");
+  const top = prev ? prev.scrollTop : 0;
+  const v = M.view();
+  $("modal").innerHTML = `<div class="modal-card ${v.wide ? "wide" : ""}" role="dialog" aria-label="${v.title}">
+    <div class="modal-head"><div><h2>${v.title}</h2>${v.sub ? `<p>${v.sub}</p>` : ""}</div><button class="sm" data-act="close">关闭</button></div>
+    <div class="modal-body">${v.body}</div>
+    <div class="modal-foot">${v.foot}</div>
+  </div>`;
+  $("modal").querySelector(".modal-body").scrollTop = top;
+}
+
+function packPane(src) {
+  const w = work(), s = season(), eps = scopeEps();
+  const v = src.versions[M.ver] || src.versions[0];
+  const vers = src.versions.map((x, i) => `<label class="ver ${i === M.ver ? "active" : ""}">
+      <input type="radio" name="ver" data-chg="mset" data-k="ver" data-num value="${i}" ${i === M.ver ? "checked" : ""} />
+      <div><div class="ver-title">${x.key} ${langChip(x.lang)}<span class="chip">${x.fmt.toUpperCase()}</span><span class="chip muted">${src.eps.length} 个文件</span></div>
+      <div class="sample"><div>${samples(w, x.lang)[0]}</div></div></div>
+    </label>`).join("");
+  let n = 0;
+  const rows = eps.map((e) => {
+    const inPack = src.eps.includes(e.no);
+    if (inPack) n++;
+    const dup = e.subs.some((o) => o.kind === "file" && o.lang === v.lang && o.fmt === v.fmt);
+    const st = !inPack ? `<span class="chip muted">包里没有</span>` : dup ? `<span class="chip warn">替换已有</span>` : `<span class="chip ok">新增</span>`;
+    return `<tr class="${inPack ? "" : "dim"}"><td>${epCode(w, s, e)}</td>
+      <td>${inPack ? `<div class="mono">${packFile(w, s, e, v)}</div><div class="mono to">→ ${stem(w, s, e)}.${SUFFIX[v.lang]}.${v.fmt}</div>` : "—"}</td>
+      <td>${st}</td></tr>`;
+  }).join("");
+  M.count = n;
+  return `<div class="pane">
+    <div class="section-title">① 选版本 <span class="muted">包里同一集有多个版本时，只选你要的那种</span></div>
+    <div class="vers">${vers}</div>
+    <div class="section-title">② 对照表 <span class="muted">${n}/${eps.length} 集能对上，左边是包里的文件，绿色是保存后的名字</span></div>
+    <div class="table-wrap"><table class="map"><thead><tr><th>集</th><th>包内文件 → 保存为</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+function besideOption() {
+  return `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（按视频名命名）</label>`;
+}
+
+function openOnline() {
+  const w = work(), s = season();
+  openModal({
+    q: isMovie(w) ? `${w.en} ${w.year}` : `${w.en} S${pad(s.no)}`, results: [], sel: 0, ver: 0, beside: S.settings.beside, searching: true, count: 0,
+    view() {
+      let main;
+      if (M.searching) main = `<div class="empty">正在搜索 Assrt、OpenSubtitles、SubDL、射手…</div>`;
+      else if (!M.results.length) main = `<div class="note">没有搜到。可以把搜索词改短（只留英文片名），或者用「AI 翻译」把已有的单语字幕翻成双语。</div>`;
+      else {
+        const eps = scopeEps();
+        const cards = M.results.map((r, i) => {
+          const hit = eps.filter((e) => r.eps.includes(e.no)).length;
+          const langs = [...new Set(r.versions.map((v) => v.lang))].map(langChip).join("");
+          return `<button class="pick ${i === M.sel ? "active" : ""}" data-act="mset" data-k="sel" data-num data-arg="${i}">
+            <div class="pick-title"><span class="prov prov-${r.prov}">${r.prov}</span>${r.title}</div>
+            <div class="release">${r.release}</div>
+            <div class="chips"><span class="chip ${hit === eps.length ? "ok" : hit ? "warn" : "muted"}">${isMovie(w) ? "匹配本片" : `覆盖 ${coverText(r.eps)} · 本次 ${hit}/${eps.length} 集`}</span>${langs}<span class="chip muted">下载 ${r.downloads}</span></div>
+          </button>`;
+        }).join("");
+        main = `<div class="split"><div class="pick-list">${cards}</div>${packPane(M.results[M.sel])}</div>`;
+      }
+      return {
+        wide: true,
+        title: `在线获取字幕 · ${seasonLabel()}`,
+        sub: `${scopeText()}。选一个结果和版本，自动对应到每一集，并按视频名保存。`,
+        body: `<div class="search-row"><input data-inp="mset" data-k="q" value="${M.q}" aria-label="搜索词" /><button class="primary" data-act="msearch">搜索</button></div>${main}`,
+        foot: `${besideOption()}<button class="primary" data-act="mrun" ${!M.searching && M.results.length && M.count ? "" : "disabled"}>下载 ${M.searching ? "" : M.count} 个字幕到字幕库</button>`,
+      };
+    },
+    run() {
+      const r = M.results[M.sel], v = r.versions[M.ver], eps = scopeEps().filter((e) => r.eps.includes(e.no)), beside = M.beside;
+      addJob(`在线下载 · ${seasonLabel()}`, `${r.prov} · ${v.key} ${v.fmt.toUpperCase()} · ${eps.length} 个文件`, eps.length, "个", () => eps.forEach((e) => addSub(e, file(v.lang, r.prov, v.fmt, beside, 830))));
+      closeModal();
+      toast(`开始下载 ${eps.length} 个字幕，整包只下载一次`);
+    },
+  });
+  setTimeout(() => searchDone(`${w.id}-${s.no}`), 600);
+}
+function searchDone(key) {
+  if (!M || !M.searching) return;
+  M.results = ONLINE[key] || [];
+  M.searching = false;
+  M.sel = 0;
+  M.ver = 0;
+  drawModal();
+}
+
+function openImport() {
+  const w = work();
+  openModal({
+    sel: LOCAL.findIndex((x) => x.work === w.id && x.season === season().no), ver: 0, beside: S.settings.beside, count: 0,
+    view() {
+      const items = LOCAL.map((x, i) => {
+        const mine = x.work === w.id && x.season === season().no;
+        const owner = WORKS.find((o) => o.id === x.work);
+        return `<button class="pick ${i === M.sel ? "active" : ""}" data-act="mset" data-k="sel" data-num data-arg="${i}" ${mine ? "" : "disabled"}>
+          <div class="pick-title">${x.name}</div>
+          <div class="chips"><span class="chip muted">${x.type}</span>${mine ? `<span class="chip ok">匹配当前作品</span>` : `<span class="chip muted">看起来属于「${owner.title}${isMovie(owner) ? "" : ` S${pad(x.season)}`}」</span>`}</div>
+        </button>`;
+      }).join("");
+      const right = M.sel >= 0 ? packPane(LOCAL[M.sel]) : `<div class="note">在左边选一个字幕文件或压缩包。</div>`;
+      if (M.sel < 0) M.count = 0;
+      return {
+        wide: true,
+        title: `导入本地字幕 · ${seasonLabel()}`,
+        sub: `${scopeText()}。支持 srt / ass / ssa / vtt，以及 zip / rar / 7z 压缩包，会自动解压并按集对应。`,
+        body: `<div class="browse-path"><button class="sm">上级</button><input value="/videos/下载" aria-label="目录" readonly /><button class="sm">打开</button></div>
+          <div class="split"><div class="pick-list">${items}</div>${right}</div>`,
+        foot: `${besideOption()}<button class="primary" data-act="mrun" ${M.count ? "" : "disabled"}>导入 ${M.count} 个字幕</button>`,
+      };
+    },
+    run() {
+      const src = LOCAL[M.sel], v = src.versions[M.ver], eps = scopeEps().filter((e) => src.eps.includes(e.no)), beside = M.beside;
+      addJob(`导入本地字幕 · ${seasonLabel()}`, `${src.name} · ${v.key}`, eps.length, "个", () => eps.forEach((e) => addSub(e, file(v.lang, "本地导入", v.fmt, beside, 800))));
+      closeModal();
+      toast(`开始导入 ${eps.length} 个字幕`);
+    },
+  });
+}
+
+function openExtract() {
+  openModal({
+    langs: { zh: true, en: true }, beside: S.settings.beside,
+    view() {
+      const w = work(), s = season();
+      let total = 0;
+      const rows = scopeEps().map((e) => {
+        const tr = e.subs.filter((x) => x.kind === "embedded" && M.langs[isZh(x.lang) ? "zh" : "en"]);
+        total += tr.length;
+        return `<tr><td>${epCode(w, s, e)}</td><td><div class="subchips">${tr.map((t) => `<span class="subchip emb">${t.label}</span>`).join("") || `<span class="muted">没有要提取的内封轨</span>`}</div></td>
+          <td>${tr.length ? `<span class="chip ok">提取 ${tr.length} 个</span>` : `<span class="chip muted">跳过</span>`}</td></tr>`;
+      }).join("");
+      M.total = total;
+      return {
+        title: `提取内封字幕 · ${seasonLabel()}`,
+        sub: scopeText(),
+        body: `<div class="note">合并和 AI 翻译可以直接用内封轨，不用先提取。提取适合想让播放器单独加载某种语言，或者要手动修改字幕的情况。</div>
+          <div class="opts"><span class="field">提取语言</span>
+            <label class="check"><input type="checkbox" data-chg="lang" data-arg="zh" ${M.langs.zh ? "checked" : ""} /> 中文</label>
+            <label class="check"><input type="checkbox" data-chg="lang" data-arg="en" ${M.langs.en ? "checked" : ""} /> 英文</label></div>
+          <div class="table-wrap"><table><thead><tr><th>集</th><th>内封文本轨</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+        foot: `${besideOption()}<button class="primary" data-act="mrun" ${total ? "" : "disabled"}>提取 ${total} 个字幕</button>`,
+      };
+    },
+    run() {
+      const langs = { ...M.langs }, beside = M.beside, eps = scopeEps();
+      addJob(`提取内封字幕 · ${seasonLabel()}`, `ffmpeg 提取 · ${M.total} 个文件`, M.total, "个", () => eps.forEach((e) => {
+        e.subs.filter((x) => x.kind === "embedded" && langs[isZh(x.lang) ? "zh" : "en"]).forEach((x) => addSub(e, file(x.lang, "内封提取", "srt", beside, x.cues)));
+      }));
+      closeModal();
+      toast("开始提取内封字幕");
+    },
+  });
+}
+
+function slotHTML(which) {
+  const eps = scopeEps(), lang = M[`${which}Lang`], rule = M[`${which}Rule`];
+  const autoN = eps.filter((e) => pickSub(e, "auto", lang)).length;
+  const opts = groupOptions(eps, lang).map((g) => `<option value="${g.key}" ${rule === g.key ? "selected" : ""}>${g.label} · ${g.eps.size}/${eps.length} 集</option>`).join("");
+  return `<div class="slot">
+    <div class="slot-head"><strong>${which === "p" ? "主字幕" : "副字幕"}</strong>
+      <select data-chg="mset" data-k="${which}Lang" aria-label="${which === "p" ? "主字幕语言" : "副字幕语言"}" style="width:auto">
+        <option value="zh" ${lang === "zh" ? "selected" : ""}>中文</option><option value="en" ${lang === "en" ? "selected" : ""}>英文</option>
+      </select></div>
+    <select data-chg="mset" data-k="${which}Rule" aria-label="来源">
+      <option value="auto" ${rule === "auto" ? "selected" : ""}>自动挑选（内封优先） · ${autoN}/${eps.length} 集</option>${opts}
+    </select>
+  </div>`;
+}
+
+function openMerge() {
+  openModal({
+    pLang: S.settings.primary, sLang: S.settings.secondary, pRule: "auto", sRule: "auto", aiFill: false, skip: true, fmt: S.settings.format, beside: S.settings.beside,
+    plan(e) {
+      const p = pickSub(e, M.pRule, M.pLang), q = pickSub(e, M.sRule, M.sLang);
+      if (M.skip && e.subs.some((x) => isBi(x.lang))) return { t: "已有双语 · 跳过", c: "muted", p, q };
+      if (p && q) return { t: "将合并", c: "ok", go: true, p, q };
+      if (M.aiFill && (p || q)) return { t: `AI 补齐${p ? "副" : "主"}字幕`, c: "accent", go: true, ai: true, p, q };
+      return { t: `缺${!p && !q ? "主、副" : !p ? "主" : "副"}字幕 · 跳过`, c: "danger", p, q };
+    },
+    view() {
+      const w = work(), s = season(), same = M.pLang === M.sLang;
+      let n = 0, a = 0;
+      const rows = scopeEps().map((e) => {
+        const r = M.plan(e);
+        if (r.go) n++;
+        if (r.ai) a++;
+        const cell = (x) => (x ? `<span class="subchip ${x.kind === "embedded" ? "emb" : ""}">${subLabel(x)}</span>` : `<span class="miss">缺</span>`);
+        return `<tr><td>${epCode(w, s, e)}</td><td>${cell(r.p)}</td><td>${cell(r.q)}</td><td><span class="chip ${r.c}">${r.t}</span></td></tr>`;
+      }).join("");
+      M.n = same ? 0 : n;
+      return {
+        title: `合并双语 · ${seasonLabel()}`,
+        sub: `${scopeText()}。按规则给每集挑字幕，不用逐集选；个别集不对，在字幕库里打开那一集单独合并。`,
+        body: `<div class="rule-grid">${slotHTML("p")}${slotHTML("s")}</div>
+          ${same ? `<div class="note warn">主字幕和副字幕选了同一种语言。</div>` : ""}
+          <div class="opts">
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="skip" ${M.skip ? "checked" : ""} /> 跳过已有双语的集</label>
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="aiFill" ${M.aiFill ? "checked" : ""} /> 缺一边时用 AI 翻译补齐</label>
+            <span class="field">输出 <select data-chg="mset" data-k="fmt"><option value="ass" ${M.fmt === "ass" ? "selected" : ""}>ASS</option><option value="srt" ${M.fmt === "srt" ? "selected" : ""}>SRT</option></select></span>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>集</th><th>主字幕</th><th>副字幕</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>
+          <div class="muted">颜色、字号、排列顺序等显示样式在「设置 → 字幕显示与输出」里调整 <button class="link" data-act="nav" data-arg="settings">去设置</button></div>`,
+        foot: `${besideOption()}<span class="spacer"></span><span class="muted">${a ? `其中 ${a} 集需要 AI 补齐` : ""}</span><button class="primary" data-act="mrun" ${M.n ? "" : "disabled"}>开始合并（${M.n} 集）</button>`,
+      };
+    },
+    run() {
+      const fmt = M.fmt, beside = M.beside, todo = scopeEps().map((e) => [e, M.plan(e)]).filter(([, r]) => r.go);
+      addJob(`合并双语 · ${seasonLabel()}`, `${todo.length} 集 · ${fmt.toUpperCase()}`, todo.length, "集", () => todo.forEach(([e, r]) => addSub(e, file("bi", r.ai ? "AI 补齐" : "合并", fmt, beside, 830))));
+      closeModal();
+      toast(`开始合并 ${todo.length} 集`);
+    },
+  });
+}
+
+function openAI() {
+  const w = work();
+  openModal({
+    dir: "en2zh", mode: "bi", skip: true, fmt: S.settings.format, beside: S.settings.beside,
+    view() {
+      const s = season(), from = M.dir === "en2zh" ? "en" : "zh", ai = S.settings.ai;
+      let n = 0, cues = 0;
+      const rows = scopeEps().map((e) => {
+        let st, src = null;
+        if (M.skip && e.subs.some((x) => isBi(x.lang))) st = `<span class="chip muted">已有双语 · 跳过</span>`;
+        else if ((src = pickSub(e, "auto", from))) { n++; cues += src.cues; st = `<span class="chip accent">将翻译</span>`; }
+        else st = `<span class="chip danger">没有${LANG[from]}字幕</span>`;
+        return `<tr><td>${epCode(w, s, e)}</td><td>${src ? `<span class="subchip ${src.kind === "embedded" ? "emb" : ""}">${subLabel(src)}</span> <span class="muted">${src.cues} 条</span>` : "—"}</td><td>${st}</td></tr>`;
+      }).join("");
+      M.n = n;
+      M.cues = cues;
+      const tokens = ((cues * 60) / 10000).toFixed(1);
+      const gloss = w.gloss.map((g, i) => `<div class="gloss-row">
+          <input data-inp="gloss" data-i="${i}" data-j="0" value="${g[0]}" aria-label="原文" />
+          <input data-inp="gloss" data-i="${i}" data-j="1" value="${g[1]}" aria-label="译名" />
+          <button class="sm" data-act="glossDel" data-arg="${i}" aria-label="删除">✕</button></div>`).join("");
+      return {
+        title: `AI 翻译 · ${seasonLabel()}`,
+        sub: `${scopeText()}。把单语字幕翻成双语，结果存进字幕库，来源标为 AI。`,
+        body: `<div class="note">接口：${ai.base} · 模型 ${ai.model} · 每批 ${ai.batch} 条，带上下文翻译，按编号回填时间轴 <button class="link" data-act="nav" data-arg="settings">修改</button></div>
+          <div class="opts">
+            <span class="field">方向 <select data-chg="mset" data-k="dir"><option value="en2zh" ${M.dir === "en2zh" ? "selected" : ""}>英文 → 简体中文</option><option value="zh2en" ${M.dir === "zh2en" ? "selected" : ""}>简体中文 → 英文</option></select></span>
+            <span class="field">输出 <select data-chg="mset" data-k="mode"><option value="bi" ${M.mode === "bi" ? "selected" : ""}>双语（原文 + 译文）</option><option value="only" ${M.mode === "only" ? "selected" : ""}>只要译文</option></select></span>
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="skip" ${M.skip ? "checked" : ""} /> 跳过已有双语的集</label>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>集</th><th>翻译来源</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>
+          <div class="pane">
+            <div class="section-title">术语表 · ${w.title} <span class="muted">整部剧共用，保证人名地名前后一致；翻完第一集会自动补充</span></div>
+            <div class="gloss">${gloss}</div>
+            <div><button class="sm" data-act="glossAdd">+ 添加术语</button></div>
+          </div>`,
+        foot: `${besideOption()}<span class="spacer"></span><span class="muted">${n} 集 · ${cues} 条 · 约 ${tokens} 万 tokens（估算）</span><button class="primary" data-act="mrun" ${n ? "" : "disabled"}>开始翻译</button>`,
+      };
+    },
+    run() {
+      const from = M.dir === "en2zh" ? "en" : "zh", out = M.mode === "bi" ? "bi" : (from === "en" ? "zh" : "en"), fmt = M.fmt, beside = M.beside, skip = M.skip;
+      const eps = scopeEps().filter((e) => !(skip && e.subs.some((x) => isBi(x.lang))) && pickSub(e, "auto", from));
+      const batches = Math.ceil(M.cues / S.settings.ai.batch);
+      addJob(`AI 翻译 · ${seasonLabel()}`, `${S.settings.ai.model} · ${eps.length} 集 · 共 ${batches} 批`, batches, "批", () => eps.forEach((e) => addSub(e, file(out, "AI", fmt, beside, 830))));
+      closeModal();
+      toast(`开始翻译 ${eps.length} 集`);
+    },
+  });
+}
+
+function openOneClick() {
+  openModal({
+    merge: true, online: true, ai: true, beside: S.settings.beside,
+    plan(e) {
+      const w = work(), s = season();
+      if (e.subs.some((x) => isBi(x.lang))) return { k: "skip", t: "已有双语 · 跳过", c: "muted", d: "" };
+      const p = pickSub(e, "auto", S.settings.primary), q = pickSub(e, "auto", S.settings.secondary);
+      if (M.merge && p && q) return { k: "merge", t: "合并现有字幕", c: "accent", d: `${subLabel(p)} + ${subLabel(q)}` };
+      const res = (ONLINE[`${w.id}-${s.no}`] || []).find((r) => r.eps.includes(e.no) && r.versions.some((v) => isBi(v.lang)));
+      if (M.online && res) return { k: "online", t: "在线下载双语", c: "ok", d: `${res.prov} · ${res.release}`, res };
+      const src = p || q;
+      if (M.ai && src) return { k: "ai", t: "AI 翻译", c: "warn", d: `由「${subLabel(src)}」翻译` };
+      return { k: "none", t: "处理不了", c: "danger", d: src ? "可以开启 AI 翻译" : "没有可用字幕，也没搜到在线双语字幕" };
+    },
+    view() {
+      const w = work(), s = season(), cnt = {};
+      const rows = scopeEps().map((e) => {
+        const r = M.plan(e);
+        cnt[r.k] = (cnt[r.k] || 0) + 1;
+        return `<tr><td>${epCode(w, s, e)}</td><td><span class="chip ${r.c}">${r.t}</span></td><td class="muted">${r.d}</td></tr>`;
+      }).join("");
+      const todo = (cnt.merge || 0) + (cnt.online || 0) + (cnt.ai || 0);
+      M.todo = todo;
+      const sum = [["merge", "合并", "accent"], ["online", "在线下载", "ok"], ["ai", "AI 翻译", "warn"], ["skip", "跳过", "muted"], ["none", "处理不了", "danger"]]
+        .filter(([k]) => cnt[k]).map(([k, t, c]) => `<span class="chip ${c}">${t} ${cnt[k]} 集</span>`).join("");
+      return {
+        title: `一键双语 · ${seasonLabel()}`,
+        sub: `${scopeText()}。每集按顺序找最省事的办法：已有双语 → 合并现有中英字幕 → 在线下载双语 → AI 翻译。`,
+        body: `<div class="opts"><span class="field">允许使用</span>
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="merge" ${M.merge ? "checked" : ""} /> 合并现有字幕</label>
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="online" ${M.online ? "checked" : ""} /> 在线下载</label>
+            <label class="check"><input type="checkbox" data-chg="mset" data-k="ai" ${M.ai ? "checked" : ""} /> AI 翻译</label></div>
+          <div class="summary">${sum}</div>
+          <div class="table-wrap"><table><thead><tr><th>集</th><th>方案</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+        foot: `${besideOption()}<button class="primary" data-act="mrun" ${todo ? "" : "disabled"}>开始处理（${todo} 集）</button>`,
+      };
+    },
+    run() {
+      const beside = M.beside, todo = scopeEps().map((e) => [e, M.plan(e)]).filter(([, r]) => ["merge", "online", "ai"].includes(r.k));
+      addJob(`一键双语 · ${seasonLabel()}`, todo.map(([, r]) => r.t).filter((v, i, a) => a.indexOf(v) === i).join(" / "), todo.length, "集", () => todo.forEach(([e, r]) => {
+        const origin = r.k === "merge" ? "合并" : r.k === "online" ? r.res.prov : "AI";
+        addSub(e, file("bi", origin, S.settings.format, beside, 830));
+      }));
+      closeModal();
+      toast(`开始处理 ${todo.length} 集`);
+    },
+  });
+}
+
+function viewTasks() {
+  const list = S.jobs.map((j) => {
+    const pct = Math.round((j.done / j.total) * 100);
+    return `<div class="job">
+      <div class="job-row"><div><strong>${j.title}</strong><div class="muted">${j.detail}</div></div>
+        <span class="chip ${j.status === "done" ? "ok" : "accent"}">${j.status === "done" ? "完成" : `进行中 ${j.done}/${j.total} ${j.unit}`}</span></div>
+      <div class="bar"><span style="width:${pct}%"></span></div>
+    </div>`;
+  }).join("");
+  return `<section class="page">
+    <header class="page-head"><div><h1>任务</h1><p>下载、提取、合并、AI 翻译都在后台跑，可以离开页面。</p></div></header>
+    <section class="card" style="padding:0">${list || `<div class="empty">还没有任务。在字幕库里获取、合并或翻译字幕后，进度会显示在这里。</div>`}</section>
+  </section>`;
+}
+
+function viewAdvanced() {
+  return `<section class="page">
+    <header class="page-head"><div><h1>转换合并（高级）</h1><p>保留现在的页面，功能不变。</p></div></header>
+    <section class="card">
+      <p style="line-height:1.8;color:var(--ink)">这里就是现有的「转换合并」页：按目录浏览视频、批量扫描内封轨、逐个文件选轨道、在线字幕抽屉都还在。<br>适合一次处理一大批还没整理进字幕库的视频。处理结果同样会出现在字幕库里。</p>
+      <div style="margin-top:12px"><button disabled>正式版中这里显示原页面</button></div>
+    </section>
+  </section>`;
+}
+
+function viewSettings() {
+  const st = S.settings, ai = st.ai;
+  const sel = (k, opts, v) => `<select data-chg="set" data-k="${k}">${opts.map(([val, t]) => `<option value="${val}" ${v === val ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  return `<section class="page">
+    <header class="page-head"><div><h1>设置</h1><p>字幕库、AI 翻译和默认语言。字幕源的密钥沿用原来的配置。</p></div></header>
+    <div class="settings-grid">
+      <section class="card"><h2>字幕库</h2>
+        <div class="form">
+          <label class="f">字幕库目录<input data-chg="set" data-k="libRoot" value="${st.libRoot}" /></label>
+          <label class="f">媒体目录<input value="/videos" readonly /></label>
+          <label class="check"><input type="checkbox" data-chg="set" data-k="beside" ${st.beside ? "checked" : ""} /> 新字幕默认同时放到视频旁</label>
+          <label class="f">视频旁命名${sel("naming", [["chs-eng", "视频名.chs-eng.ass（沿用现在的规则）"], ["iso", "视频名.zh.ass（Jellyfin / Plex 识别更好）"]], st.naming)}</label>
+          <label class="f">视频旁已有同名文件时${sel("conflict", [["overwrite", "覆盖"], ["keep", "保留两份（自动编号）"], ["skip", "跳过"]], st.conflict)}</label>
+        </div>
+      </section>
+      <section class="card"><h2>AI 翻译</h2>
+        <div class="form">
+          <div class="note">任何 OpenAI 兼容接口都可以：DeepSeek、通义千问、Kimi，或者 NAS 上的 Ollama（http://NAS地址:11434/v1）。</div>
+          <label class="f">接口地址<input data-chg="set" data-k="ai.base" value="${ai.base}" /></label>
+          <label class="f">模型<input data-chg="set" data-k="ai.model" value="${ai.model}" /></label>
+          <label class="f">API Key<input type="password" data-chg="set" data-k="ai.key" value="${ai.key}" /></label>
+          <div class="rule-grid">
+            <label class="f">每批条数<input type="number" data-chg="set" data-k="ai.batch" data-num value="${ai.batch}" /></label>
+            <label class="f">并发数<input type="number" data-chg="set" data-k="ai.conc" data-num value="${ai.conc}" /></label>
+          </div>
+          <label class="check"><input type="checkbox" data-chg="set" data-k="ai.glossary" ${ai.glossary ? "checked" : ""} /> 自动维护每部剧的术语表</label>
+          <div><button class="primary" data-act="testAI">测试连接</button></div>
+        </div>
+      </section>
+      <section class="card"><h2>字幕显示与输出</h2>
+        <div class="form">
+          <div class="style-grid">
+            <label class="f">主字幕${sel("primary", [["zh", "中文"], ["en", "英文"]], st.primary)}</label>
+            <label class="f">副字幕${sel("secondary", [["en", "英文"], ["zh", "中文"]], st.secondary)}</label>
+            <label class="f">输出格式${sel("format", [["ass", "ASS（样式更稳定）"], ["srt", "SRT"]], st.format)}</label>
+            <label class="f">排列顺序${sel("style.order", [["primary-first", "主字幕在上"], ["secondary-first", "副字幕在上"]], st.style.order)}</label>
+            <label class="f">字号<input type="number" min="12" max="72" data-chg="set" data-k="style.fontSize" data-num value="${st.style.fontSize}" /></label>
+            <div></div>
+            <label class="f">主字幕颜色<input type="color" data-chg="set" data-k="style.primaryColor" value="${st.style.primaryColor}" /></label>
+            <label class="f">副字幕颜色<input type="color" data-chg="set" data-k="style.secondaryColor" value="${st.style.secondaryColor}" /></label>
+          </div>
+          <div class="opts">
+            <label class="check"><input type="checkbox" data-chg="set" data-k="style.colorEnabled" ${st.style.colorEnabled ? "checked" : ""} /> 启用颜色</label>
+            <label class="check"><input type="checkbox" data-chg="set" data-k="style.primaryBold" ${st.style.primaryBold ? "checked" : ""} /> 主字幕加粗</label>
+            <label class="check"><input type="checkbox" data-chg="set" data-k="style.secondaryBold" ${st.style.secondaryBold ? "checked" : ""} /> 副字幕加粗</label>
+            <label class="check"><input type="checkbox" data-chg="set" data-k="style.outline" ${st.style.outline ? "checked" : ""} /> ASS 描边</label>
+          </div>
+          <div class="style-preview">${(() => {
+            const pStyle = `font-size:${st.style.fontSize}px;color:${st.style.colorEnabled ? st.style.primaryColor : "#fff"};font-weight:${st.style.primaryBold ? 700 : 400}`;
+            const sStyle = `font-size:${Math.max(12, Math.round(st.style.fontSize * 0.82))}px;color:${st.style.colorEnabled ? st.style.secondaryColor : "#fff"};font-weight:${st.style.secondaryBold ? 700 : 400}`;
+            const pLine = `<div class="preview-line" style="${pStyle}">你好，这是主字幕</div>`;
+            const sLine = `<div class="preview-line" style="${sStyle}">Hello, this is the secondary line</div>`;
+            return st.style.order === "primary-first" ? pLine + sLine : sLine + pLine;
+          })()}</div>
+        </div>
+      </section>
+      <section class="card"><h2>字幕源</h2>
+        <div class="form">
+          <div class="src-row"><span>Assrt</span><span class="chip ok">已配置</span></div>
+          <div class="src-row"><span>OpenSubtitles</span><span class="chip muted">未配置</span></div>
+          <div class="src-row"><span>SubDL</span><span class="chip muted">未配置</span></div>
+          <div class="src-row"><span>射手</span><span class="chip ok">已启用</span></div>
+          <div class="muted">在正式版里这里就是原来的字幕源配置表单。</div>
+        </div>
+      </section>
+    </div>
+  </section>`;
+}
+
+const ACT = {
+  nav(p) { S.page = p; S.menu = false; if (M) closeModal(); if (S.drawerEp != null) closeDrawer(); render(); },
+  work(id) { S.workId = id; const w = work(); S.seasonNo = w.seasons[w.seasons.length - 1].no; S.selected.clear(); S.menu = false; render(); },
+  season(n) { S.seasonNo = Number(n); S.selected.clear(); render(); },
+  filter(f) { S.filter = f; render(); },
+  rescan() { toast("已重新扫描：4 部作品，新增 0 个字幕（模拟）"); },
+  getMenu() { S.menu = !S.menu; render(); },
+  extract() { S.menu = false; render(); openExtract(); },
+  online() { S.menu = false; render(); openOnline(); },
+  import() { S.menu = false; render(); openImport(); },
+  merge() { openMerge(); },
+  ai() { openAI(); },
+  oneclick() { openOneClick(); },
+  clearSel() { S.selected.clear(); render(); },
+  ep(no) { openDrawer(Number(no)); },
+  closeDrawer() { closeDrawer(); },
+  epScope(act) { S.selected = new Set([S.drawerEp]); closeDrawer(); render(); ACT[act](); },
+  besideOn(id) {
+    const { e, x } = findSub(Number(id));
+    if (!x) return;
+    e.subs.forEach((o) => { if (o !== x && o.kind === "file" && SUFFIX[o.lang] === SUFFIX[x.lang] && o.fmt === x.fmt) o.beside = false; });
+    x.beside = true;
+    toast(`已复制到视频旁：${subFileName(work(), season(), e, x)}`);
+    render();
+  },
+  besideOff(id) { const { x } = findSub(Number(id)); if (x) { x.beside = false; toast("已从视频旁移除，字幕库里的仍保留"); render(); } },
+  delSub(id) { const { e, x } = findSub(Number(id)); if (x) { e.subs = e.subs.filter((o) => o !== x); toast("已删除"); render(); } },
+  extractOne(id) {
+    const { e, x } = findSub(Number(id));
+    if (!x) return;
+    addJob(`提取内封字幕 · ${seasonLabel()} ${epCode(work(), season(), e)}`, x.label, 1, "个", () => addSub(e, file(x.lang, "内封提取", "srt", S.settings.beside, x.cues)));
+    toast("开始提取");
+  },
+  close() { closeModal(); },
+  mset(arg, el) { M[el.dataset.k] = "num" in el.dataset ? Number(arg) : arg; if (el.dataset.k === "sel") M.ver = 0; drawModal(); },
+  msearch() { M.searching = true; drawModal(); const w = work(), s = season(); setTimeout(() => searchDone(`${w.id}-${s.no}`), 600); },
+  mrun() { M.run(); },
+  glossAdd() { work().gloss.push(["", ""]); drawModal(); },
+  glossDel(i) { work().gloss.splice(Number(i), 1); drawModal(); },
+  testAI() { toast(`连接正常：${S.settings.ai.model}（模拟）`); },
+};
+
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-act]");
+  if (ev.target === $("modal")) { closeModal(); return; }
+  if (!el) {
+    if (S.menu && !ev.target.closest(".menu-wrap")) { S.menu = false; render(); }
+    return;
+  }
+  if (el.disabled) return;
+  const fn = ACT[el.dataset.act];
+  if (fn) fn(el.dataset.arg, el, ev);
+});
+document.addEventListener("change", (ev) => {
+  const el = ev.target, kind = el.dataset.chg;
+  if (!kind) return;
+  const val = el.type === "checkbox" ? el.checked : "num" in el.dataset ? Number(el.value) : el.value;
+  if (kind === "sel") { const n = Number(el.dataset.arg); el.checked ? S.selected.add(n) : S.selected.delete(n); render(); }
+  else if (kind === "selAll") { S.selected = el.checked ? new Set(season().eps.map((e) => e.no)) : new Set(); render(); }
+  else if (kind === "mset") {
+    M[el.dataset.k] = val;
+    if (el.dataset.k === "pLang") M.pRule = "auto";
+    if (el.dataset.k === "sLang") M.sRule = "auto";
+    drawModal();
+  }
+  else if (kind === "lang") { M.langs[el.dataset.arg] = el.checked; drawModal(); }
+  else if (kind === "set") {
+    const path = el.dataset.k.split(".");
+    const obj = path.length > 1 ? S.settings[path[0]] : S.settings;
+    obj[path[path.length - 1]] = val;
+    if (path[0] === "style") render();
+    toast("已保存");
+  }
+});
+document.addEventListener("input", (ev) => {
+  const el = ev.target, kind = el.dataset.inp;
+  if (kind === "mset") M[el.dataset.k] = el.value;
+  if (kind === "gloss") work().gloss[Number(el.dataset.i)][Number(el.dataset.j)] = el.value;
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") { if (M) closeModal(); else if (S.drawerEp != null) closeDrawer(); }
+  if (ev.key === "Enter" && ev.target.dataset.inp === "mset" && M) ACT.msearch();
+});
+$("mask").onclick = closeDrawer;
+render();
+</script>
+</body>
+</html>
