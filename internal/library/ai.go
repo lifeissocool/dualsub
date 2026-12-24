@@ -111,6 +111,9 @@ func targetName(lang string) string {
 	case "zh-tw":
 		return "繁體中文（台灣用語）"
 	}
+	if info, ok := commonLang(lang); ok {
+		return info.Label + "（" + info.English + "）"
+	}
 	return "English"
 }
 

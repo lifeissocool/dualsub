@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"dualsub/internal/job"
-	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
 )
 
@@ -113,13 +112,19 @@ func ruleOptions(all map[int64][]Sub, lang string) []RuleOption {
 
 func biLang(a, b string) (string, error) {
 	fa, fb := langFamily(a), langFamily(b)
-	if !((fa == "zh" && fb == "en") || (fa == "en" && fb == "zh")) {
-		return "", fmt.Errorf("双语合并需要一边中文、一边英文")
+	if !textLangFamily(fa) || !textLangFamily(fb) {
+		return "", fmt.Errorf("不支持的语言，请从列表里选择")
 	}
-	if a == "zh-tw" || b == "zh-tw" {
-		return "bi-tw", nil
+	if fa == fb {
+		return "", fmt.Errorf("主字幕和副字幕不能是同一种语言")
 	}
-	return "bi", nil
+	if (fa == "zh" && fb == "en") || (fa == "en" && fb == "zh") {
+		if a == "zh-tw" || b == "zh-tw" {
+			return "bi-tw", nil
+		}
+		return "bi", nil
+	}
+	return "bi:" + a + "+" + b, nil
 }
 
 // ---- merge ----
@@ -405,22 +410,26 @@ func (l *Library) StartTranslate(req TranslateRequest) (job.Snapshot, error) {
 }
 
 func (l *Library) translateEpisode(ctx context.Context, e Episode, from, rule, mode, format string, beside bool, report job.Report) (job.TaskResult, error) {
-	w, err := l.getWork(e.WorkID)
-	if err != nil {
-		return job.TaskResult{}, err
-	}
 	subs, _ := l.subsOf(e.ID)
 	src := pickSub(subs, Slot{Lang: from, Rule: rule})
 	if src == nil {
 		return job.TaskResult{}, fmt.Errorf("没有可翻译的%s字幕", LangLabel(from))
 	}
+	return l.translateTo(ctx, e, *src, l.targetFor(src.Lang), mode, format, beside, report)
+}
+
+// translateTo translates src into the language to; mode "only" stores just the translation, otherwise a bilingual file.
+func (l *Library) translateTo(ctx context.Context, e Episode, src Sub, to, mode, format string, beside bool, report job.Report) (job.TaskResult, error) {
+	w, err := l.getWork(e.WorkID)
+	if err != nil {
+		return job.TaskResult{}, err
+	}
 	report(0.01, "读取字幕")
-	cues, err := l.loadCues(ctx, e, []Sub{*src}, func(f float64) { report(f*0.2, "提取内封字幕") })
+	cues, err := l.loadCues(ctx, e, []Sub{src}, func(f float64) { report(f*0.2, "提取内封字幕") })
 	if err != nil {
 		return job.TaskResult{}, err
 	}
 	orig := cues[src.ID]
-	to := l.targetFor(src.Lang)
 	tr, err := l.translateCues(ctx, w, orig, to, func(done, total int) {
 		report(0.2+0.78*float64(done)/float64(total), fmt.Sprintf("AI 翻译 %d/%d", done, total))
 	})
@@ -505,236 +514,4 @@ func (l *Library) translateCues(ctx context.Context, w Work, cues []subtitle.Cue
 		out[i] = subtitle.Cue{StartMs: c.StartMs, EndMs: c.EndMs, Text: text}
 	}
 	return out, nil
-}
-
-// ---- one click ----
-
-type OneClickRequest struct {
-	EpisodeIDs []int64 `json:"episodeIds"`
-	Merge      bool    `json:"merge"`
-	Online     bool    `json:"online"`
-	AI         bool    `json:"ai"`
-	Format     string  `json:"format"`
-	Beside     bool    `json:"beside"`
-}
-
-type OnlinePick struct {
-	Provider string `json:"provider"`
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Season   int    `json:"season"`
-}
-
-type OneClickPlan struct {
-	Rows     []PlanRow      `json:"rows"`
-	Counts   map[string]int `json:"counts"`
-	Online   []OnlinePick   `json:"online"`
-	Warnings []string       `json:"warnings,omitempty"`
-	AIReady  string         `json:"aiReady,omitempty"`
-}
-
-func (l *Library) defaultSlots() (Slot, Slot) {
-	st := l.Settings()
-	return Slot{Lang: codeLang(st.PrimaryLang), Rule: "auto"}, Slot{Lang: codeLang(st.SecondaryLang), Rule: "auto"}
-}
-
-func aiSource(subs []Sub) *Sub {
-	if s := pickSub(subs, Slot{Lang: "en", Rule: "auto"}); s != nil {
-		return s
-	}
-	if s := pickSub(subs, Slot{Lang: "zh", Rule: "auto"}); s != nil {
-		return s
-	}
-	return pickSub(subs, Slot{Lang: "zh-tw", Rule: "auto"})
-}
-
-func (l *Library) OneClickPlan(ctx context.Context, req OneClickRequest) (OneClickPlan, map[int]online.Candidate, error) {
-	eps, subs, w, err := l.loadScope(req.EpisodeIDs)
-	if err != nil {
-		return OneClickPlan{}, nil, err
-	}
-	plan := OneClickPlan{Counts: map[string]int{}}
-	if err := l.Settings().AI.ready(); err != nil && req.AI {
-		plan.AIReady = err.Error()
-	}
-	ps, ss := l.defaultSlots()
-	cands := map[int]online.Candidate{}
-	needOnline := map[int]bool{}
-	rows := make([]PlanRow, len(eps))
-	for i, e := range eps {
-		row := PlanRow{EpisodeID: e.ID, Code: epCode(w, e)}
-		p, q := pickSub(subs[e.ID], ps), pickSub(subs[e.ID], ss)
-		embeddedNeeded := (p != nil && p.Kind == "embedded") || (q != nil && q.Kind == "embedded")
-		switch {
-		case e.Status == "done":
-			row.Action, row.Note = "skip", "已有双语"
-		case req.Merge && p != nil && q != nil && !(embeddedNeeded && e.Missing):
-			row.Action, row.Note = "merge", "合并 "+brief(p).Label+" + "+brief(q).Label
-			row.Primary, row.Secondary = brief(p), brief(q)
-		case req.Online && !e.Missing:
-			row.Action = "online"
-			needOnline[e.Season] = true
-		default:
-			l.aiRow(&row, e, subs[e.ID], req, plan.AIReady)
-		}
-		rows[i] = row
-	}
-	if len(needOnline) > 0 {
-		for season := range needOnline {
-			q := w.Title
-			if w.Type == "tv" {
-				q = fmt.Sprintf("%s S%02d", w.Title, season)
-			} else if w.Year > 0 {
-				q = fmt.Sprintf("%s %d", w.Title, w.Year)
-			}
-			res, err := l.SearchOnline(ctx, q)
-			if err != nil {
-				plan.Warnings = append(plan.Warnings, "在线搜索「"+q+"」失败："+err.Error())
-				continue
-			}
-			for _, c := range res.Items {
-				if !candMatches(c, w.Title, season, w.Type == "tv") {
-					continue
-				}
-				if c.Bilingual || strings.Contains(c.Language, "双语") || strings.Contains(c.Language, "中英") {
-					cands[season] = c
-					plan.Online = append(plan.Online, OnlinePick{Provider: c.Provider, ID: c.ID, Title: candName(c), Season: season})
-					break
-				}
-			}
-			if _, ok := cands[season]; !ok {
-				plan.Warnings = append(plan.Warnings, "「"+q+"」没有搜到双语字幕包")
-			}
-		}
-		for i := range rows {
-			if rows[i].Action != "online" {
-				continue
-			}
-			e := eps[i]
-			if c, ok := cands[e.Season]; ok {
-				rows[i].Note = "下载双语包：" + candName(c)
-				if req.AI && aiSource(subs[e.ID]) != nil {
-					rows[i].Note += "（包里没有时 AI 翻译）"
-				}
-				continue
-			}
-			l.aiRow(&rows[i], e, subs[e.ID], req, plan.AIReady)
-		}
-	}
-	for _, r := range rows {
-		plan.Counts[r.Action]++
-	}
-	plan.Rows = rows
-	return plan, cands, nil
-}
-
-func (l *Library) aiRow(row *PlanRow, e Episode, subs []Sub, req OneClickRequest, aiReady string) {
-	src := aiSource(subs)
-	switch {
-	case !req.AI:
-		row.Action, row.Note = "none", "没有可用来源"
-	case src == nil:
-		row.Action, row.Note = "none", "没有可翻译的单语字幕"
-	case src.Kind == "embedded" && e.Missing:
-		row.Action, row.Note = "none", "视频缺失"
-	case aiReady != "":
-		row.Action, row.Note = "none", "AI 未配置"
-	default:
-		row.Action, row.Note = "ai", "AI 翻译 "+brief(src).Label
-		row.Primary = brief(src)
-	}
-}
-
-func (l *Library) StartOneClick(ctx context.Context, req OneClickRequest) (job.Snapshot, error) {
-	plan, cands, err := l.OneClickPlan(ctx, req)
-	if err != nil {
-		return job.Snapshot{}, err
-	}
-	var eps []Episode
-	var actions []string
-	for _, r := range plan.Rows {
-		if r.Action == "merge" || r.Action == "online" || r.Action == "ai" {
-			e, _ := l.getEpisode(r.EpisodeID)
-			eps = append(eps, e)
-			actions = append(actions, r.Action)
-		}
-	}
-	if len(eps) == 0 {
-		return job.Snapshot{}, fmt.Errorf("没有需要处理的剧集")
-	}
-	ps, ss := l.defaultSlots()
-	packs := map[int]*Pack{}
-	packErr := map[int]error{}
-	var onlineIDs []int64
-	for i, e := range eps {
-		if actions[i] == "online" {
-			onlineIDs = append(onlineIDs, e.ID)
-		}
-	}
-	items, title := l.taskItems(eps)
-	return l.jobs.StartTask("一键双语 · "+title, "oneclick", items, func(ctx context.Context, i int, report job.Report) (job.TaskResult, error) {
-		e, _ := l.getEpisode(eps[i].ID)
-		switch actions[i] {
-		case "merge":
-			return l.mergeEpisode(ctx, e, MergeRequest{Primary: ps, Secondary: ss, Format: req.Format, Beside: req.Beside}, report)
-		case "online":
-			cand := cands[e.Season]
-			if packs[e.Season] == nil && packErr[e.Season] == nil {
-				report(0.05, "获取字幕包")
-				p, err := l.fetchOrLoadPack(ctx, cand)
-				if err == nil {
-					l.putPack(p)
-					packs[e.Season] = p
-				}
-				packErr[e.Season] = err
-			}
-			if p := packs[e.Season]; p != nil {
-				if res, ok, err := l.applyBestBilingual(p, e, onlineIDs, req.Beside); ok || err != nil {
-					return res, err
-				}
-			}
-			if req.AI {
-				subs, _ := l.subsOf(e.ID)
-				if src := aiSource(subs); src != nil {
-					return l.translateEpisode(ctx, e, src.Lang, "auto", "bi", req.Format, req.Beside, report)
-				}
-			}
-			if err := packErr[e.Season]; err != nil {
-				return job.TaskResult{}, err
-			}
-			return job.TaskResult{}, fmt.Errorf("双语包里没有这一集")
-		case "ai":
-			subs, _ := l.subsOf(e.ID)
-			src := aiSource(subs)
-			if src == nil {
-				return job.TaskResult{}, fmt.Errorf("没有可翻译的字幕")
-			}
-			return l.translateEpisode(ctx, e, src.Lang, "auto", "bi", req.Format, req.Beside, report)
-		}
-		return job.TaskResult{Skipped: true}, nil
-	}, nil)
-}
-
-func (l *Library) applyBestBilingual(p *Pack, e Episode, scope []int64, beside bool) (job.TaskResult, bool, error) {
-	view, err := l.packView(p, scope)
-	if err != nil {
-		return job.TaskResult{}, false, err
-	}
-	for _, v := range view.Versions {
-		if langFamily(v.Lang) != "bi" {
-			continue
-		}
-		for _, m := range v.Mapping {
-			if m.EpisodeID != e.ID || m.File == "" {
-				continue
-			}
-			for _, f := range p.Files {
-				if f.Name == m.File {
-					res, err := l.storePackFile(e, f, v.Lang, p.Origin, beside)
-					return res, true, err
-				}
-			}
-		}
-	}
-	return job.TaskResult{}, false, nil
 }

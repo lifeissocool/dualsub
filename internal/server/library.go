@@ -19,6 +19,10 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("GET /api/library/works", s.libWorks)
 	m.HandleFunc("GET /api/library/works/{id}", s.libWork)
 	m.HandleFunc("GET /api/library/works/{id}/episodes", s.libEpisodes)
+	m.HandleFunc("GET /api/library/works/{id}/folders", s.libWorkFolders)
+	m.HandleFunc("POST /api/library/folder-rules/preview", s.libFolderPreview)
+	m.HandleFunc("PUT /api/library/folder-rules", s.libFolderSave)
+	m.HandleFunc("POST /api/library/folder-rules/delete", s.libFolderDelete)
 	m.HandleFunc("GET /api/library/works/{id}/glossary", s.libGlossaryGet)
 	m.HandleFunc("PUT /api/library/works/{id}/glossary", s.libGlossaryPut)
 	m.HandleFunc("GET /api/library/episodes/{id}", s.libEpisode)
@@ -28,6 +32,7 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("GET /api/library/manage", s.libManage)
 	m.HandleFunc("POST /api/library/manage/orphans/delete", s.libDeleteOrphans)
 	m.HandleFunc("POST /api/library/manage/packs/delete", s.libDeletePacks)
+	m.HandleFunc("POST /api/library/manage/packs/open", s.libOpenPack)
 	m.HandleFunc("POST /api/library/works/{id}/delete-subs", s.libDeleteWorkSubs)
 	m.HandleFunc("POST /api/library/subs/{id}/beside", s.libBeside)
 	m.HandleFunc("DELETE /api/library/subs/{id}/beside", s.libUnbeside)
@@ -109,6 +114,45 @@ func (s *Server) libEpisodes(w http.ResponseWriter, r *http.Request) {
 	}
 	eps, err := s.lib.Episodes(id, season)
 	reply(w, map[string]any{"episodes": eps}, err)
+}
+
+func (s *Server) libWorkFolders(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	out, err := s.lib.WorkFolders(id)
+	reply(w, out, err)
+}
+
+func (s *Server) libFolderPreview(w http.ResponseWriter, r *http.Request) {
+	var req library.FolderRule
+	if !decode(w, r, &req) {
+		return
+	}
+	out, err := s.lib.PreviewFolderRule(req)
+	reply(w, out, err)
+}
+
+func (s *Server) libFolderSave(w http.ResponseWriter, r *http.Request) {
+	var req library.FolderRule
+	if !decode(w, r, &req) {
+		return
+	}
+	workID, n, err := s.lib.SaveFolderRule(req)
+	reply(w, map[string]any{"workId": workID, "moved": n}, err)
+}
+
+func (s *Server) libFolderDelete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir string `json:"dir"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	workID, n, err := s.lib.DeleteFolderRule(req.Dir)
+	reply(w, map[string]any{"workId": workID, "moved": n}, err)
 }
 
 func (s *Server) libEpisode(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +240,17 @@ func (s *Server) libDeletePacks(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.lib.DeleteCachedPacks(req.Keys, req.All)
 	reply(w, map[string]any{"deleted": n}, err)
+}
+
+func (s *Server) libOpenPack(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	out, err := s.lib.OpenCachedPack(req.Key)
+	reply(w, out, err)
 }
 
 func (s *Server) libDeleteWorkSubs(w http.ResponseWriter, r *http.Request) {

@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"dualsub/internal/subtitle"
 )
@@ -136,44 +135,14 @@ func describeFile(f FileChoice, video ParsedName) FileMeta {
 			meta.Lang = "zh-tw"
 		case "bilingual":
 			meta.Lang = "bilingual-tw"
+		default:
+			if strings.HasPrefix(meta.Lang, "bi:zh+") {
+				meta.Lang = "bi:zh-tw+" + strings.TrimPrefix(meta.Lang, "bi:zh+")
+			}
 		}
 	}
 	meta.LangLabel = langLabel(meta.Lang)
 	return meta
-}
-
-func detectCueLang(cues []subtitle.Cue) string {
-	if len(cues) == 0 {
-		return ""
-	}
-	han, latin := 0, 0
-	for _, c := range cues {
-		h, l := false, 0
-		for _, r := range c.Text {
-			if unicode.Is(unicode.Han, r) {
-				h = true
-			} else if r < unicode.MaxASCII && unicode.IsLetter(r) {
-				l++
-			}
-		}
-		if h {
-			han++
-		}
-		if l >= 3 {
-			latin++
-		}
-	}
-	n := float64(len(cues))
-	hr, lr := float64(han)/n, float64(latin)/n
-	switch {
-	case hr >= 0.3 && lr >= 0.3:
-		return "bilingual"
-	case hr >= 0.3:
-		return "zh"
-	case lr >= 0.3:
-		return "en"
-	}
-	return "other"
 }
 
 func hasTraditionalHint(name string) bool {
@@ -220,7 +189,37 @@ func langLabel(lang string) string {
 	case "other":
 		return "其他语言"
 	}
+	if a, b, ok := splitBi(lang); ok {
+		return shortLang(a) + shortLang(b) + "双语"
+	}
+	if info, ok := subtitle.LangByLib(lang); ok {
+		return info.Label
+	}
 	return "未知"
+}
+
+func splitBi(l string) (string, string, bool) {
+	rest, ok := strings.CutPrefix(l, "bi:")
+	if !ok {
+		return "", "", false
+	}
+	a, b, ok := strings.Cut(rest, "+")
+	return a, b, ok
+}
+
+func shortLang(l string) string {
+	switch l {
+	case "zh":
+		return "中"
+	case "zh-tw":
+		return "繁"
+	case "en":
+		return "英"
+	}
+	if info, ok := subtitle.LangByLib(l); ok {
+		return info.Short
+	}
+	return "?"
 }
 
 func matchRank(m string) int {
@@ -234,6 +233,9 @@ func matchRank(m string) int {
 }
 
 func langRank(l string) int {
+	if strings.HasPrefix(l, "bi:") {
+		return 0
+	}
 	switch l {
 	case "bilingual", "bilingual-tw":
 		return 0

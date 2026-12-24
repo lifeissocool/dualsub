@@ -171,6 +171,7 @@ button.danger { color: var(--danger); }
 .lb-stat strong { font-size: 22px; font-weight: 650; }
 .lb-manage-table { width: 100%; }
 .lb-manage-table th.right, .lb-manage-table td.right { text-align: right; }
+.lb-manage-table td.lb-row-ops { white-space: nowrap; }
 .lb-orphan-note { margin: 10px 0; }
 .lb-orphan-list { display: grid; max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; }
 .lb-orphan-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink); }

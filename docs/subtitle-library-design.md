@@ -22,7 +22,7 @@
 
 - `works`：作品表（`id`, `title`, `en_title`, `year`, `type` [tv/movie], `slug`, `video_dir`, `updated_at`）
 - `episodes`：集表（`id`, `work_id`, `season`, `episode`, `title`, `video_path`, `video_size`, `video_mtime`, `missing` [0/1], `status` [done/merge/zh/en/none/missing]）
-- `subtitles`：字幕表（`id`, `episode_id`, `kind` [embedded/file], `track_no`, `lang` [bi/bi-tw/zh/zh-tw/en/other], `format`, `origin` [内封/内封提取/Assrt/OpenSubtitles/SubDL/射手/本地导入/合并/AI], `cues`, `sample_json`, `lib_path`, `beside_path`, `is_beside`, `mtime`）
+- `subtitles`：字幕表（`id`, `episode_id`, `kind` [embedded/file], `track_no`, `lang` [bi/bi-tw/zh/zh-tw/en/ja/ko/fr/de/es/ru/pt/it/other；其他语言组合的双语为 `bi:<a>+<b>`，如 `bi:zh+ja`], `format`, `origin` [内封/内封提取/Assrt/OpenSubtitles/SubDL/射手/本地导入/合并/AI], `cues`, `sample_json`, `lib_path`, `beside_path`, `is_beside`, `mtime`）
 - `glossaries`：术语表（`id`, `work_id`, `src_term`, `dst_term`）
 
 **增量扫描**：扫描媒体库与字幕库时，按 `path + size + mtime` 对比，仅对新增或变更文件执行 `ffprobe` / 字幕语言检测；消失的视频标记 `missing=1` 而不删关联字幕。

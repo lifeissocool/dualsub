@@ -47,14 +47,16 @@ func (l *Library) ListWorks(q ListQuery) (WorkList, error) {
 	var where []string
 	var args []any
 	if s := strings.TrimSpace(q.Q); s != "" {
+		const byFile = "w.id IN (SELECT work_id FROM episodes WHERE video_path LIKE ? ESCAPE '\\')"
 		for _, tok := range strings.Fields(s) {
+			like := "%" + likeEscape(tok) + "%"
 			if y, err := strconv.Atoi(tok); err == nil && y >= 1900 && y <= 2100 {
-				where = append(where, "(w.title LIKE ? OR w.year=?)")
-				args = append(args, "%"+tok+"%", y)
+				where = append(where, "(w.title LIKE ? ESCAPE '\\' OR w.year=? OR "+byFile+")")
+				args = append(args, like, y, like)
 				continue
 			}
-			where = append(where, "w.title LIKE ?")
-			args = append(args, "%"+tok+"%")
+			where = append(where, "(w.title LIKE ? ESCAPE '\\' OR "+byFile+")")
+			args = append(args, like, like)
 		}
 	}
 	switch q.Type {
@@ -110,6 +112,10 @@ func (l *Library) ListWorks(q ListQuery) (WorkList, error) {
 	}
 	return out, rows.Err()
 }
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func likeEscape(s string) string { return likeEscaper.Replace(s) }
 
 type SeasonInfo struct {
 	Season  int `json:"season"`

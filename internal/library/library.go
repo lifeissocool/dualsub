@@ -90,14 +90,10 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	default:
 		s.Conflict = "overwrite"
 	}
-	switch s.PrimaryLang {
-	case "chs", "cht", "eng":
-	default:
+	if !validSettingLang(s.PrimaryLang) {
 		s.PrimaryLang = "chs"
 	}
-	switch s.SecondaryLang {
-	case "chs", "cht", "eng":
-	default:
+	if !validSettingLang(s.SecondaryLang) {
 		s.SecondaryLang = "eng"
 	}
 	if s.SecondaryLang == s.PrimaryLang {
@@ -262,13 +258,18 @@ func maskKey(v string) string {
 
 // ---- language & naming helpers ----
 
-// codeLang maps chs/cht/eng setting codes to library language codes.
+// codeLang maps setting codes (chs/cht/eng/jpn/...) to library language codes.
 func codeLang(code string) string {
 	switch code {
 	case "cht":
 		return "zh-tw"
 	case "eng":
 		return "en"
+	case "chs":
+		return "zh"
+	}
+	if info, ok := subtitle.LangByCode(code); ok {
+		return info.Lib
 	}
 	return "zh"
 }
@@ -284,6 +285,15 @@ func normalizeDescribedLang(l string) string {
 	case "":
 		return "other"
 	}
+	if a, b, ok := splitBi(l); ok {
+		if textLangFamily(langFamily(a)) && textLangFamily(langFamily(b)) && langFamily(a) != langFamily(b) {
+			return l
+		}
+		return "other"
+	}
+	if _, ok := commonLang(l); ok {
+		return l
+	}
 	return "other"
 }
 
@@ -294,6 +304,12 @@ var langLabels = map[string]string{
 func LangLabel(l string) string {
 	if v, ok := langLabels[l]; ok {
 		return v
+	}
+	if a, b, ok := splitBi(l); ok {
+		return shortLang(a) + shortLang(b) + "双语"
+	}
+	if info, ok := commonLang(l); ok {
+		return info.Label
 	}
 	return "未知"
 }
@@ -311,6 +327,16 @@ func OriginLabel(o string) string {
 }
 
 func (s Settings) suffixFor(lang string) string {
+	if a, b, ok := splitBi(lang); ok {
+		if s.Naming == "iso" {
+			// 一个文件只能标一种语言：优先标非英文的那一边
+			if langFamily(a) == "en" {
+				return s.suffixFor(b)
+			}
+			return s.suffixFor(a)
+		}
+		return s.suffixFor(a) + "-" + s.suffixFor(b)
+	}
 	if s.Naming == "iso" {
 		switch lang {
 		case "bi", "zh":
@@ -319,6 +345,9 @@ func (s Settings) suffixFor(lang string) string {
 			return "zh-TW"
 		case "en":
 			return "en"
+		}
+		if info, ok := commonLang(lang); ok {
+			return info.Lib
 		}
 		return "und"
 	}
@@ -340,6 +369,9 @@ func (s Settings) suffixFor(lang string) string {
 		return "cht"
 	case "en":
 		return "eng"
+	}
+	if info, ok := commonLang(lang); ok {
+		return info.Code
 	}
 	return "und"
 }

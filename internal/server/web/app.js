@@ -548,7 +548,12 @@ function defaultSuffix(meta) {
     case "zh": return p === "eng" ? s : p;
     case "zh-tw": return "cht";
     case "en": return "eng";
-    default: return p;
+    default: {
+      const codes = { ja: "jpn", ko: "kor", fr: "fra", de: "deu", es: "spa", ru: "rus", pt: "por", it: "ita", zh: "chs", "zh-tw": "cht", en: "eng" };
+      const lang = meta.lang || "";
+      if (lang.startsWith("bi:")) return lang.slice(3).split("+").map((x) => codes[x] || x).join("-");
+      return codes[lang] || p;
+    }
   }
 }
 
@@ -719,7 +724,7 @@ function fileRow(idx, meta, fi) {
   const chips = [];
   if (meta.match === "episode") chips.push(`<span class="chip ok">当前集</span>`);
   else if (meta.episode) chips.push(`<span class="chip muted-chip">S${String(meta.season || 0).padStart(2, "0")}E${String(meta.episode).padStart(2, "0")}</span>`);
-  if (meta.langLabel) chips.push(`<span class="chip ${(meta.lang || "").startsWith("bilingual") ? "ok" : ""}">${meta.langLabel}</span>`);
+  if (meta.langLabel) chips.push(`<span class="chip ${/^(bilingual|bi:)/.test(meta.lang || "") ? "ok" : ""}">${meta.langLabel}</span>`);
   if (meta.format) chips.push(`<span class="chip">${meta.format.toUpperCase()}</span>`);
   if (meta.cues) chips.push(`<span class="chip muted-chip">${meta.cues} 条</span>`);
   const sample = (meta.sample || []).map((s) => `<div>${escapeHtml(s)}</div>`).join("");

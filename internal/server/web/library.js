@@ -11,13 +11,24 @@ const LIB_LIMIT = 40;
 
 const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pad2 = (n) => String(n).padStart(2, "0");
+// 中文、英文之外的常用语言：[库内代码, 名称, 简称, 设置里的代码]
+const OTHER_LANGS = [
+  ["ja", "日语", "日", "jpn"], ["ko", "韩语", "韩", "kor"], ["fr", "法语", "法", "fra"], ["de", "德语", "德", "deu"],
+  ["es", "西班牙语", "西", "spa"], ["ru", "俄语", "俄", "rus"], ["pt", "葡萄牙语", "葡", "por"], ["it", "意大利语", "意", "ita"],
+];
 const LANG = { bi: "中英双语", "bi-tw": "繁英双语", zh: "简体中文", "zh-tw": "繁体中文", en: "英文", other: "其他语言" };
 const SHORT = { bi: "中英", "bi-tw": "繁英", zh: "简", "zh-tw": "繁", en: "英", other: "其他" };
+const PAIR_SHORT = { zh: "中", "zh-tw": "繁", en: "英" };
+OTHER_LANGS.forEach(([c, name, short]) => { LANG[c] = name; SHORT[c] = short; PAIR_SHORT[c] = short; });
+// 双语但不是中英的组合，库内代码形如 bi:zh+ja
+const biParts = (l) => (String(l || "").startsWith("bi:") ? l.slice(3).split("+") : null);
+const langName = (l) => { const p = biParts(l); return p ? `${p.map((x) => PAIR_SHORT[x] || "?").join("")}双语` : LANG[l] || l; };
+const langShort = (l) => { const p = biParts(l); return p ? p.map((x) => PAIR_SHORT[x] || "?").join("") : SHORT[l] || l; };
 const STATUS = {
   done: ["已有双语", "ok"], merge: ["可合并", "accent"], zh: ["只有中文", "warn"], en: ["只有英文", "warn"],
-  none: ["无字幕", "danger"], missing: ["视频缺失", "mute"],
+  none: ["无文字字幕", "danger"], missing: ["视频缺失", "mute"],
 };
-const isBi = (l) => l === "bi" || l === "bi-tw";
+const isBi = (l) => l === "bi" || l === "bi-tw" || String(l || "").startsWith("bi:");
 const jsonPost = (url, body, method = "POST") => api(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function libApi(path, body, method) {
@@ -106,14 +117,22 @@ function scopeText(ids) {
 }
 const seasonLabel = () => (isMovie() ? work().title : `${work().title} S${pad2(L.season)}`);
 const statusChip = (st) => { const [t, c] = STATUS[st] || [st, ""]; return `<span class="chip ${c}">${t}</span>`; };
-const langChip = (l) => `<span class="chip ${isBi(l) ? "ok" : ""}">${LANG[l] || l}</span>`;
+const langChip = (l) => `<span class="chip ${isBi(l) ? "ok" : ""}">${h(langName(l))}</span>`;
 function suffixFor(lang) {
   const st = L.settings || {};
-  if (st.naming === "iso") return { bi: "zh", zh: "zh", "bi-tw": "zh-TW", "zh-tw": "zh-TW", en: "en" }[lang] || "und";
+  const iso = st.naming === "iso";
+  const other = OTHER_LANGS.find((x) => x[0] === lang);
+  const parts = biParts(lang);
+  if (parts) {
+    // 文件名只能标一种语言（iso）时，优先标非英文的一边
+    if (iso) return suffixFor(parts[0] === "en" ? parts[1] : parts[0]);
+    return `${suffixFor(parts[0])}-${suffixFor(parts[1])}`;
+  }
+  if (iso) return { bi: "zh", zh: "zh", "bi-tw": "zh-TW", "zh-tw": "zh-TW", en: "en" }[lang] || (other ? other[0] : "und");
   const zhFirst = st.primaryLang !== "eng";
-  return { bi: zhFirst ? "chs-eng" : "eng-chs", "bi-tw": zhFirst ? "cht-eng" : "eng-cht", zh: "chs", "zh-tw": "cht", en: "eng" }[lang] || "und";
+  return { bi: zhFirst ? "chs-eng" : "eng-chs", "bi-tw": zhFirst ? "cht-eng" : "eng-cht", zh: "chs", "zh-tw": "cht", en: "eng" }[lang] || (other ? other[3] : "und");
 }
-const stemOf = (e) => (e && e.videoName ? e.videoName.replace(/\.[^.]+$/, "") : `${work().title} ${e ? e.code : ""}`);
+const stemOf = (e, title) => (e && e.videoName ? e.videoName.replace(/\.[^.]+$/, "") : `${title || (work() ? work().title : "")} ${e ? e.code : ""}`);
 function timeAgo(t) {
   if (!t || t.startsWith("0001")) return "从未扫描";
   const s = (Date.now() - new Date(t).getTime()) / 1000;
@@ -125,7 +144,7 @@ function timeAgo(t) {
 function subChip(x) {
   const cls = x.bitmap ? "bmp" : isBi(x.lang) ? "bi" : x.kind === "embedded" ? "emb" : "";
   const src = x.kind === "embedded" ? "内封" : x.originLabel;
-  return `<span class="lb-subchip ${cls}" title="${h(x.name)}">${SHORT[x.lang] || x.lang} · ${h(src)}${x.bitmap ? " · 图形" : ""}${x.beside ? `<i class="lb-pin">视频旁</i>` : ""}</span>`;
+  return `<span class="lb-subchip ${cls}" title="${h(x.name)}">${h(langShort(x.lang))} · ${h(src)}${x.bitmap ? " · 图形" : ""}${x.beside ? `<i class="lb-pin">视频旁</i>` : ""}</span>`;
 }
 function besideOption() {
   return `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（按视频名命名）</label>`;
@@ -142,6 +161,9 @@ function renderLibrary() {
   if (root.classList.contains("hidden")) return;
   const listEl = root.querySelector(".lb-work-list");
   const listTop = listEl ? listEl.scrollTop : 0;
+  const active = document.activeElement;
+  const focusId = active && root.contains(active) && active.id ? active.id : "";
+  const caret = focusId && typeof active.selectionStart === "number" ? active.selectionStart : null;
   const scanning = L.lib.scanning || [...L.jobs.values()].some((j) => j.kind === "scan" && (j.status === "running" || j.status === "queued"));
   const running = runningJobs().length;
   const filters = [["all", "全部"], ["todo", "需要处理"], ["done", "已完成"], ["missing", "视频缺失"]]
@@ -170,7 +192,7 @@ function renderLibrary() {
     ${running ? `<div class="lb-running">${running} 个任务进行中 <button class="link" data-act="nav" data-arg="tasks">查看进度</button></div>` : ""}
     <div class="lb-lib">
       <div class="lb-works">
-        <div class="lb-search"><input id="lbQuery" data-inp="q" value="${h(L.q)}" placeholder="搜索片名或年份" aria-label="搜索作品" /></div>
+        <div class="lb-search"><input id="lbQuery" data-inp="q" value="${h(L.q)}" placeholder="片名、年份或文件名，回车搜索" aria-label="搜索作品" title="同时匹配识别出的片名和原始视频路径（文件名、文件夹名）" /><button class="sm" data-act="search">搜索</button></div>
         <div class="lb-filters">${filters}</div>
         <div class="lb-filters">
           <select data-chg="type" aria-label="类型"><option value="all" ${L.type === "all" ? "selected" : ""}>全部类型</option><option value="tv" ${L.type === "tv" ? "selected" : ""}>剧集</option><option value="movie" ${L.type === "movie" ? "selected" : ""}>电影</option></select>
@@ -184,6 +206,11 @@ function renderLibrary() {
   if (nl) {
     nl.scrollTop = listTop;
     nl.onscroll = () => { if (nl.scrollTop + nl.clientHeight > nl.scrollHeight - 80) loadWorks(false).catch((e) => toast(e.message)); };
+  }
+  const refocus = focusId && $(focusId);
+  if (refocus) {
+    refocus.focus();
+    if (caret !== null && typeof refocus.setSelectionRange === "function") refocus.setSelectionRange(caret, caret);
   }
 }
 
@@ -256,7 +283,7 @@ function renderMissing() {
         <input type="checkbox" data-chg="missSel" data-arg="${e.id}" ${L.missSel.has(e.id) ? "checked" : ""} aria-label="选择 ${h(e.code)}" />
         <div class="lb-miss-main">
           <div><span class="lb-ep-code">${h(e.code)}</span> <span class="muted">原视频 ${h((e.videoPath || "").split("/").pop())}</span> <span class="muted">${formatSize(e.bytes)}</span></div>
-          <div class="lb-subchips">${e.subs.map((s) => `<span class="lb-subchip" title="${h(s.name)}">${SHORT[s.lang] || s.lang} · ${h(s.originLabel)} · ${h(s.name)}</span>`).join("")}</div>
+          <div class="lb-subchips">${e.subs.map((s) => `<span class="lb-subchip" title="${h(s.name)}">${h(langShort(s.lang))} · ${h(s.originLabel)} · ${h(s.name)}</span>`).join("")}</div>
         </div>
         <div class="lb-miss-acts">${e.subs.map((s) => `<button class="sm" data-act="previewSub" data-arg="${s.id}">预览</button>`).join("")}</div>
       </div>`).join("")}
@@ -328,7 +355,7 @@ function renderManage() {
         <td>${h(p.providerLabel || p.provider || "—")}</td>
         <td class="right">${p.files}</td>
         <td class="right">${formatSize(p.bytes)}</td>
-        <td class="right"><button class="sm danger" data-act="manageDelPack" data-arg="${h(p.key)}" data-title="${h(p.name)}">删除</button></td>
+        <td class="right lb-row-ops"><button class="sm" data-act="manageImportPack" data-arg="${h(p.key)}" data-title="${h(p.name)}">导入字幕库</button> <button class="sm danger" data-act="manageDelPack" data-arg="${h(p.key)}" data-title="${h(p.name)}">删除</button></td>
       </tr>`).join("")}</tbody></table>${renderPager("mPacks", pPg.page, pPg.pages, pPg.total)}`
     : `<div class="empty">${allPacks.length ? "没有符合筛选条件的字幕包。" : "还没有缓存的在线字幕包。"}</div>`;
 
@@ -437,6 +464,7 @@ function renderDetail() {
     </div>` : L.menu === "more" ? `<div class="lb-menu">
       <button data-act="export"><span>导出字幕（zip）</span><small>把${h(scopeText(ids))}在字幕库里的文件打包下载</small></button>
       <button data-act="glossary"><span>编辑术语表</span><small>AI 翻译时统一人名、地名的译法</small></button>
+      <button data-act="folderRule"><span>设为剧集（按文件夹）</span><small>文件夹里的视频没被认成同一部剧时，手动指定；也可在这里取消</small></button>
       <button data-act="delEpisodeSubs"><span style="color:var(--danger)">删除字幕</span><small>删除${h(scopeText(ids))}在字幕库和视频旁的所有字幕文件</small></button>
     </div>` : "";
   return `<section class="card lb-detail">
@@ -581,14 +609,14 @@ async function runTask(promise, msg) {
 // --- extract ---
 function openExtract() {
   openModal(baseModal({
-    langs: { zh: true, en: true, bi: true },
+    langs: { zh: true, en: true, bi: true, other: false },
     view() {
       let total = 0;
       const rows = M.scope.map(epById).filter(Boolean).map((e) => {
         const fam = (l) => (isBi(l) ? "bi" : l === "zh" || l === "zh-tw" ? "zh" : l === "en" ? "en" : "other");
         const tr = e.missing ? [] : e.subs.filter((x) => x.kind === "embedded" && !x.bitmap && M.langs[fam(x.lang)]);
         total += tr.length;
-        return `<tr><td>${h(e.code)}</td><td><div class="lb-subchips">${tr.map((t) => `<span class="lb-subchip emb">${h(t.name)} · ${LANG[t.lang] || t.lang}</span>`).join("") || `<span class="muted">${e.missing ? "视频缺失" : "没有要提取的内封文本轨"}</span>`}</div></td>
+        return `<tr><td>${h(e.code)}</td><td><div class="lb-subchips">${tr.map((t) => `<span class="lb-subchip emb">${h(t.name)} · ${h(langName(t.lang))}</span>`).join("") || `<span class="muted">${e.missing ? "视频缺失" : "没有要提取的内封文本轨"}</span>`}</div></td>
           <td>${tr.length ? `<span class="chip ok">提取 ${tr.length} 个</span>` : `<span class="chip mute">跳过</span>`}</td></tr>`;
       }).join("");
       M.total = total;
@@ -599,7 +627,8 @@ function openExtract() {
           <div class="lb-opts"><span class="lb-field">提取语言</span>
             <label class="check"><input type="checkbox" data-chg="lang" data-arg="zh" ${M.langs.zh ? "checked" : ""} /> 中文</label>
             <label class="check"><input type="checkbox" data-chg="lang" data-arg="en" ${M.langs.en ? "checked" : ""} /> 英文</label>
-            <label class="check"><input type="checkbox" data-chg="lang" data-arg="bi" ${M.langs.bi ? "checked" : ""} /> 双语</label></div>
+            <label class="check"><input type="checkbox" data-chg="lang" data-arg="bi" ${M.langs.bi ? "checked" : ""} /> 双语</label>
+            <label class="check" title="日语、韩语、法语、德语等"><input type="checkbox" data-chg="lang" data-arg="other" ${M.langs.other ? "checked" : ""} /> 其他语言</label></div>
           <div class="lb-table-wrap"><table><thead><tr><th>集</th><th>内封文本轨</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>`,
         foot: `${besideOption()}<button class="primary" data-act="mrun" ${total ? "" : "disabled"}>提取 ${total} 个字幕</button>`,
       };
@@ -611,14 +640,15 @@ function openExtract() {
   }));
 }
 
-// --- pack pane (online + import) ---
+// --- pack pane (online + import + cached pack) ---
 function packPane() {
   if (M.packLoading) return `<div class="lb-pane"><div class="empty">${M.kind === "online" ? "正在下载并解压字幕包…" : "正在读取文件…"}</div></div>`;
   if (M.packErr) return `<div class="lb-pane"><div class="lb-note warn">${h(M.packErr)}</div></div>`;
   if (!M.pack) return `<div class="lb-pane"><div class="lb-note">${M.kind === "online" ? "在左边选一个结果，会先下载整包再自动对应到每一集。" : "在左边选一个字幕文件或压缩包。"}</div></div>`;
   const p = M.pack;
   if (!p.versions || !p.versions.length) return `<div class="lb-pane"><div class="lb-note warn">包里没有可用的字幕文件。</div></div>`;
-  const multi = M.kind === "import";
+  const multi = M.kind !== "online";
+  const epOf = (id) => (M.eps ? M.eps.find((e) => e.id === id) : epById(id));
   if (multi && !M.vers) M.vers = new Set(p.versions.filter((x) => x.matched > 0).map((x) => x.key));
   const v = p.versions.find((x) => x.key === M.ver) || p.versions[0];
   M.ver = v.key;
@@ -634,7 +664,7 @@ function packPane() {
   let n = 0;
   let covered = 0;
   const rows = M.scope.map((epId) => {
-    const e = epById(epId);
+    const e = epOf(epId);
     const hits = [];
     let code = e ? e.code : "";
     chosen.forEach((x) => {
@@ -650,7 +680,7 @@ function packPane() {
     }
     return hits.map(({ m, x }, i) => {
       const st = m.existing ? `<span class="chip warn">替换已有</span>` : `<span class="chip ok">新增</span>`;
-      const target = `${stemOf(e)}.${suffixFor(x.lang)}.${x.format}`;
+      const target = `${stemOf(e, M.workTitle)}.${suffixFor(x.lang)}.${x.format}`;
       return `<tr><td>${i === 0 ? h(code) : ""}</td>
         <td><div class="lb-mono">${h(m.file)}</div><div class="lb-mono to">→ ${h(target)}</div></td><td>${st}</td></tr>`;
     }).join("");
@@ -667,7 +697,7 @@ function packPane() {
 function applyPack() {
   if (!M.pack) return;
   const body = { packId: M.pack.id, version: M.ver, episodeIds: M.scope, beside: M.beside };
-  if (M.kind === "import" && M.vers) body.versions = [...M.vers];
+  if (M.kind !== "online" && M.vers) body.versions = [...M.vers];
   runTask(libApi("/pack/apply", body), `开始入库 ${M.count} 个字幕`);
 }
 
@@ -821,7 +851,13 @@ function openImport() {
 
 // --- merge ---
 const LANG_OPTS = [["zh", "简体中文"], ["zh-tw", "繁体中文"], ["en", "英文"]];
-const codeToLang = (c) => ({ chs: "zh", cht: "zh-tw", eng: "en" }[c] || "zh");
+const codeToLang = (c) => ({ chs: "zh", cht: "zh-tw", eng: "en" }[c] || (OTHER_LANGS.find((x) => x[3] === c) || [])[0] || "zh");
+const pairLabel = () => {
+  const st = L.settings || {};
+  return `${langName(codeToLang(st.primaryLang || "chs"))} + ${langName(codeToLang(st.secondaryLang || "eng"))}`;
+};
+const langOptions = (cur) => LANG_OPTS.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("")
+  + `<optgroup label="其他常用语言">${OTHER_LANGS.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("")}</optgroup>`;
 
 function openMerge() {
   const st = L.settings || {};
@@ -852,7 +888,7 @@ function openMerge() {
       const n = M.scope.length;
       return `<div class="lb-slot">
         <div class="lb-slot-head"><strong>${which === "p" ? "主字幕" : "副字幕"}</strong>
-          <select data-chg="slot" data-k="${which}.lang" style="width:auto" aria-label="${which === "p" ? "主字幕语言" : "副字幕语言"}">${LANG_OPTS.map(([v, t]) => `<option value="${v}" ${slot.lang === v ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+          <select data-chg="slot" data-k="${which}.lang" style="width:auto" aria-label="${which === "p" ? "主字幕语言" : "副字幕语言"}">${langOptions(slot.lang)}</select></div>
         <select data-chg="slot" data-k="${which}.rule" aria-label="来源规则">
           <option value="auto" ${slot.rule === "auto" ? "selected" : ""}>自动挑选（内封优先）</option>
           ${opts.map((o) => `<option value="${h(o.value)}" ${slot.rule === o.value ? "selected" : ""}>${h(o.label)} · ${o.count}/${n} 集</option>`).join("")}
@@ -991,6 +1027,209 @@ function openGlossary() {
   libApi(`/works/${L.workId}/glossary`).then((d) => { if (M) { M.gloss = d.items || []; M.loading = false; drawModal(); } }).catch((err) => toast(err.message));
 }
 
+// --- folder rule ---
+function openFolderRule() {
+  openModal({
+    loading: true, folders: [], dir: "", title: "", year: "", season: 1, preview: null, err: "", seq: 0,
+    cur() { return M.folders.find((f) => f.dir === M.dir); },
+    pickDir(dir) {
+      M.dir = dir;
+      const f = M.cur();
+      M.title = f ? f.title : "";
+      M.year = f && f.year ? String(f.year) : "";
+      M.season = f && f.rule && f.rule.season ? f.rule.season : 1;
+      M.refresh();
+    },
+    req() { return { dir: M.dir, title: String(M.title).trim(), year: Number(M.year) || 0, season: Number(M.season) || 0 }; },
+    async refresh() {
+      if (!M.dir) { drawModal(); return; }
+      const me = M, seq = ++M.seq;
+      M.err = "";
+      drawModal();
+      try {
+        const p = await libApi("/folder-rules/preview", M.req());
+        if (M !== me || M.seq !== seq) return;
+        M.preview = p;
+      } catch (err) {
+        if (M !== me || M.seq !== seq) return;
+        M.preview = null; M.err = err.message;
+      }
+      drawModal();
+    },
+    view() {
+      const f = M.cur();
+      const opts = M.folders.map((x) => `<option value="${h(x.dir)}" ${x.dir === M.dir ? "selected" : ""}>${h(x.dir)} · ${x.videos} 个视频${x.rule ? " · 已指定为剧集" : ""}</option>`).join("");
+      const items = M.preview ? M.preview.items : [];
+      const rows = items.slice(0, 300).map((x) => `<tr><td class="lb-mono">${h(x.video)}</td><td><span class="lb-ep-code">${h(x.code)}</span></td></tr>`).join("");
+      const dup = new Set(), dups = new Set();
+      items.forEach((x) => { if (dup.has(x.code)) dups.add(x.code); dup.add(x.code); });
+      return {
+        wide: true,
+        title: "设为剧集（按文件夹）",
+        sub: "把所选文件夹（含子文件夹）里的全部视频归为同一部剧集，之后每次扫描都按这个规则。",
+        body: M.loading ? `<div class="empty">读取中…</div>` : !M.folders.length ? `<div class="lb-note warn">这部作品没有可用的视频文件夹（视频不在媒体库目录里，或已被删除）。</div>` : `
+          <div class="lb-note">季号：文件名里有 S01E02 时按它；放在「Season 2」「S02」「第2季」这类子文件夹里时用文件夹的季号；否则用下面的默认季。<br>
+            集号：先认 S01E02、第2集、EP02、「- 02」、[02]；都没有时取同目录文件名里变化的那个数字；仍然没有就按文件名排序编号。</div>
+          <div class="lb-opts" style="flex-direction:column;align-items:stretch;gap:8px">
+            <span class="lb-field">文件夹 <select data-chg="fdir" style="flex:1">${opts}</select></span>
+            <span class="lb-field">剧名 <input data-inp="mset" data-chg="mplan" data-k="title" value="${h(M.title)}" placeholder="留空用文件夹名" style="flex:1" /></span>
+            <span class="lb-field">年份 <input data-inp="mset" data-chg="mplan" data-k="year" value="${h(M.year)}" placeholder="可选" style="width:90px" />
+              默认季 <input type="number" min="0" data-inp="mset" data-chg="mplan" data-k="season" value="${h(M.season)}" style="width:70px" /></span>
+          </div>
+          ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
+          ${dups.size ? `<div class="lb-note warn">有 ${dups.size} 个集号重复（${[...dups].slice(0, 5).map(h).join("、")}${dups.size > 5 ? "…" : ""}），可能是同一集的多个版本，或文件名里没有可识别的集号。</div>` : ""}
+          <div class="lb-section-title">识别预览 <span class="muted">${items.length} 个视频${items.length > 300 ? "，只显示前 300 个" : ""}</span></div>
+          <div class="lb-table-wrap"><table><thead><tr><th>视频（相对文件夹）</th><th>识别为</th></tr></thead><tbody>${rows || `<tr><td colspan="2" class="empty">${M.preview ? "这个文件夹里没有已索引的视频" : "生成预览中…"}</td></tr>`}</tbody></table></div>`,
+        foot: `${f && f.rule ? `<button class="danger" data-act="frDel">取消指定，恢复自动识别</button>` : "<span></span>"}<span class="lb-spacer"></span><button class="primary" data-act="mrun" ${M.dir && items.length && !M.err ? "" : "disabled"}>保存并重新归类</button>`,
+      };
+    },
+    async run() {
+      try {
+        const d = await libApi("/folder-rules", M.req(), "PUT");
+        closeModal();
+        toast(`已设为剧集，重新归类 ${d.moved} 个视频`);
+        await afterRegroup(d.workId);
+      } catch (err) { toast(err.message); }
+    },
+    async remove() {
+      if (!confirm("取消后这个文件夹的视频会恢复按文件名自动识别，可能又被拆成多部作品。确定吗？")) return;
+      try {
+        const d = await libApi("/folder-rules/delete", { dir: M.dir });
+        closeModal();
+        toast(`已恢复自动识别，重新归类 ${d.moved} 个视频`);
+        await afterRegroup(d.workId);
+      } catch (err) { toast(err.message); }
+    },
+  });
+  const me = M;
+  libApi(`/works/${L.workId}/folders`).then((d) => {
+    if (M !== me) return;
+    M.folders = d.folders || [];
+    M.loading = false;
+    if (d.default) M.pickDir(d.default); else drawModal();
+  }).catch((err) => { toast(err.message); closeModal(); });
+}
+
+async function afterRegroup(workId) {
+  L.detail = null;
+  L.workId = null;
+  L.selected.clear();
+  try {
+    await loadLibStatus();
+    if (workId) await selectWork(workId, false);
+    await loadWorks(true);
+  } catch (err) { toast(err.message); }
+}
+
+// --- import a cached pack (字幕库管理) ---
+function openCachedPack(key, name) {
+  openModal({
+    kind: "cache", key, name, loading: true, err: "", pack: null, packId: "", count: 0, scope: [], eps: [],
+    matched: false, workId: 0, workTitle: "", workType: "", season: -1, seasons: [],
+    picking: false, q: "", results: null, searching: false,
+    beside: (L.settings || {}).besideDefault !== false,
+    view() {
+      let body;
+      if (M.loading) body = `<div class="empty">正在读取字幕包…</div>`;
+      else if (M.err) body = `<div class="lb-note warn">${h(M.err)}</div>`;
+      else {
+        const seasonSel = M.workId && M.workType === "tv" && M.seasons.length
+          ? `<select data-chg="cacheSeason" aria-label="季"><option value="-1" ${M.season < 0 ? "selected" : ""}>全部季</option>${M.seasons.map((s) => `<option value="${s}" ${s === M.season ? "selected" : ""}>第 ${s} 季</option>`).join("")}</select>`
+          : "";
+        const target = `<div class="lb-opts"><span class="lb-field">导入到</span>
+            ${M.workId ? `<strong>${h(M.workTitle)}</strong> <span class="muted">${M.workType === "movie" ? "电影" : "剧集"}</span> ${seasonSel}` : `<span class="muted">未选择作品</span>`}
+            <button class="sm" data-act="cachePicker">${M.picking ? "收起" : M.workId ? "更换作品" : "选择作品"}</button></div>`;
+        const hint = M.matched
+          ? `<div class="lb-note">已按字幕包名称自动匹配到「${h(M.workTitle)}」${M.workType === "tv" ? (M.season >= 0 ? `第 ${M.season} 季` : "（全部季）") : ""}，不对可以更换。</div>`
+          : M.workId ? "" : `<div class="lb-note warn">没能根据字幕包名称在媒体库里找到对应的作品，请搜索并选择要导入到哪部作品。</div>`;
+        let picker = "";
+        if (M.picking) {
+          const list = M.searching
+            ? `<div class="empty">搜索中…</div>`
+            : M.results && M.results.length
+              ? `<div class="lb-pick-list">${M.results.map((w) => `<button class="lb-pick ${w.id === M.workId ? "active" : ""}" data-act="cachePickWork" data-arg="${w.id}">
+                  <div class="lb-pick-title">${h(w.title)}${w.year ? ` <span class="muted">(${w.year})</span>` : ""}</div>
+                  <div class="chips"><span class="chip">${w.type === "movie" ? "电影" : "剧集"}</span><span class="chip mute">${w.total} 集</span></div></button>`).join("")}</div>`
+              : M.results ? `<div class="lb-note">没有搜到作品，可以换个关键词（片名或视频文件名的一部分）。</div>` : "";
+          picker = `<div class="lb-search-row"><input data-inp="mset" data-k="q" value="${h(M.q)}" placeholder="搜索媒体库里的作品或视频文件名" aria-label="搜索作品" /><button class="primary" data-act="msearch">搜索</button></div>${list}`;
+        }
+        let pane = "";
+        if (M.workId && !M.packLoading && !M.packErr && !M.scope.length) pane = `<div class="lb-note warn">这个作品${M.season >= 0 ? "在这一季" : ""}没有可用的视频。</div>`;
+        else if (M.workId || M.packLoading || M.packErr) pane = packPane();
+        body = `${target}${hint}${picker}${pane}`;
+      }
+      return {
+        wide: true,
+        title: "导入缓存的字幕包",
+        sub: h(M.name),
+        body,
+        foot: `${besideOption()}<button class="primary" data-act="mrun" ${M.pack && M.workId && M.count && !M.packLoading ? "" : "disabled"}>${M.pack && M.workId ? `导入 ${M.count} 个字幕` : "导入字幕"}</button>`,
+      };
+    },
+    async search() {
+      M.picking = true; M.searching = true;
+      drawModal();
+      const me = M;
+      try {
+        const d = await libApi(`/works?${new URLSearchParams({ q: M.q.trim(), limit: 30, sort: "name" })}`);
+        if (M !== me) return;
+        M.results = d.items || [];
+      } catch (err) {
+        if (M !== me) return;
+        M.results = [];
+        toast(err.message);
+      }
+      M.searching = false;
+      drawModal();
+    },
+    async setTarget(id, season) {
+      const me = M;
+      M.packLoading = true; M.packErr = ""; M.picking = false;
+      drawModal();
+      try {
+        const d = await libApi(`/works/${id}`);
+        if (M !== me) return;
+        if (id !== M.workId) M.matched = false;
+        M.workId = id; M.workTitle = d.work.title; M.workType = d.work.type;
+        M.seasons = (d.seasons || []).filter((s) => s.total > 0).map((s) => s.season);
+        if (season === undefined) season = d.work.type === "tv" && M.seasons.length === 1 ? M.seasons[0] : -1;
+        if (d.work.type !== "tv") season = -1;
+        M.season = season;
+        const ed = await libApi(`/works/${id}/episodes${season >= 0 ? `?season=${season}` : ""}`);
+        if (M !== me) return;
+        M.eps = (ed.episodes || []).filter((e) => !e.missing);
+        M.scope = M.eps.map((e) => e.id);
+        M.pack = await libApi("/pack/remap", { packId: M.packId, episodeIds: M.scope });
+        if (M !== me) return;
+        M.vers = null;
+      } catch (err) {
+        if (M !== me) return;
+        M.packErr = err.message;
+      }
+      M.packLoading = false;
+      drawModal();
+    },
+    run: applyPack,
+  });
+  const me = M;
+  libApi("/manage/packs/open", { key }).then((d) => {
+    if (M !== me) return;
+    M.loading = false;
+    M.pack = d.pack; M.packId = d.pack.id; M.q = d.query || "";
+    if (d.matched) {
+      M.matched = true;
+      M.workId = d.workId;
+      M.setTarget(d.workId, d.season);
+      return;
+    }
+    M.search();
+  }).catch((err) => {
+    if (M !== me) return;
+    M.loading = false; M.err = err.message;
+    drawModal();
+  });
+}
+
 // --- one click ---
 function openOneClick() {
   openModal(baseModal({
@@ -1015,25 +1254,28 @@ function openOneClick() {
     },
     view() {
       const plan = M.plan;
-      const meta = { merge: ["合并现有字幕", "accent"], online: ["在线下载双语", "ok"], ai: ["AI 翻译", "warn"], skip: ["已有双语 · 跳过", "mute"], none: ["处理不了", "danger"] };
+      const pair = (plan && plan.pair) || pairLabel();
+      const meta = { merge: ["合并现有字幕", "accent"], online: ["在线下载", "ok"], ai: ["AI 翻译", "warn"], skip: ["已有双语 · 跳过", "mute"], none: ["处理不了", "danger"] };
       const rows = plan ? plan.rows.map((r) => `<tr><td>${h(r.code)}</td><td><span class="chip ${meta[r.action][1]}">${meta[r.action][0]}</span></td><td class="muted">${h(r.note)}</td></tr>`).join("") : "";
       const cnt = plan ? plan.counts : {};
       const todo = (cnt.merge || 0) + (cnt.online || 0) + (cnt.ai || 0);
       M.todo = todo;
       const sum = ["merge", "online", "ai", "skip", "none"].filter((k) => cnt[k]).map((k) => `<span class="chip ${meta[k][1]}">${meta[k][0].replace(" · 跳过", "")} ${cnt[k]} 集</span>`).join("");
-      const picks = plan && plan.online && plan.online.length ? `<div class="lb-note">在线双语包：${plan.online.map((o) => `${h(providerLabel(o.provider))} · ${h(o.title)}`).join("；")}</div>` : "";
+      const picks = plan && plan.online && plan.online.length
+        ? `<div class="lb-note">在线字幕包：${plan.online.map((o) => `${isMovie() ? "" : `S${pad2(o.season)} `}${h(providerLabel(o.provider))} · ${h(o.title)}${o.lang ? `（${h(o.lang)}）` : ""}${o.more ? `，另有 ${o.more} 个备选` : ""}`).join("；")}。包里没有现成的${h(pair)}时，会用包里的两份单语合并。</div>`
+        : "";
       const warns = plan && plan.warnings && plan.warnings.length ? `<div class="lb-note warn">${plan.warnings.map(h).join("；")}</div>` : "";
       const aiWarn = plan && plan.aiReady ? `<div class="lb-note warn">${h(plan.aiReady)} <button class="link" data-act="nav" data-arg="settings">去设置</button></div>` : "";
       return {
         title: `一键双语 · ${seasonLabel()}`,
-        sub: `${h(scopeText(M.scope))}。每集按顺序找最省事的办法：已有双语 → 合并现有中英字幕 → 在线下载双语 → AI 翻译。`,
+        sub: `${h(scopeText(M.scope))}。目标是设置里的主字幕 + 副字幕：<strong>${h(pair)}</strong>。每集按顺序找最省事的办法：已有 → 合并现有字幕 → 在线下载 → AI 翻译。`,
         body: `<div class="lb-opts"><span class="lb-field">允许使用</span>
             <label class="check"><input type="checkbox" data-chg="mplan" data-k="merge" ${M.merge ? "checked" : ""} /> 合并现有字幕</label>
             <label class="check"><input type="checkbox" data-chg="mplan" data-k="online" ${M.online ? "checked" : ""} /> 在线下载</label>
             <label class="check"><input type="checkbox" data-chg="mplan" data-k="ai" ${M.ai ? "checked" : ""} /> AI 翻译</label>
             ${formatSelect()}</div>
           ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
-          ${M.loading ? `<div class="empty">正在生成方案${M.online ? "（会先在线搜索整季双语包，稍等几秒）" : ""}…</div>` : `<div class="lb-summary">${sum}</div>${picks}${warns}${aiWarn}
+          ${M.loading ? `<div class="empty">正在生成方案${M.online ? "（会先按剧名搜索整季字幕包，搜不到再按视频文件搜索，稍等几秒）" : ""}…</div>` : `<div class="lb-summary">${sum}</div>${picks}${warns}${aiWarn}
           <div class="lb-table-wrap"><table><thead><tr><th>集</th><th>方案</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table></div>`}`,
         foot: `${besideOption()}<button class="primary" data-act="mrun" ${todo && !M.loading ? "" : "disabled"}>开始处理（${todo} 集）</button>`,
       };
@@ -1334,6 +1576,13 @@ const ACT = {
   ai() { openAI(); },
   oneclick() { openOneClick(); },
   glossary() { L.menu = ""; renderLibrary(); openGlossary(); },
+  folderRule() { L.menu = ""; renderLibrary(); openFolderRule(); },
+  frDel() { if (M && M.remove) M.remove(); },
+  search() {
+    const input = $("lbQuery");
+    if (input) L.q = input.value;
+    loadWorks(true).catch((e) => toast(e.message));
+  },
   export() {
     L.menu = ""; renderLibrary();
     const ids = scopeIds();
@@ -1389,6 +1638,13 @@ const ACT = {
       await loadManage();
     } catch (err) { toast(err.message); }
   },
+  manageImportPack(key, el) { openCachedPack(key, el.dataset.title); },
+  cachePicker() {
+    if (!M) return;
+    if (M.picking) { M.picking = false; drawModal(); return; }
+    M.search();
+  },
+  cachePickWork(id) { if (M && M.setTarget) M.setTarget(Number(id)); },
   async manageDelAllPacks() {
     if (!confirm("确定清空全部已下载的在线字幕包缓存吗？")) return;
     try {
@@ -1471,6 +1727,8 @@ document.addEventListener("change", (ev) => {
     case "sort": L.sort = val; loadWorks(true).catch((e) => toast(e.message)); break;
     case "mset": M[el.dataset.k] = val; drawModal(); break;
     case "mplan": M[el.dataset.k] = val; M.refresh(); break;
+    case "fdir": if (M && M.pickDir) M.pickDir(val); break;
+    case "cacheSeason": if (M && M.setTarget) M.setTarget(M.workId, Number(val)); break;
     case "slot": {
       const [which, field] = el.dataset.k.split(".");
       M[which][field] = val;
@@ -1516,36 +1774,41 @@ document.addEventListener("change", (ev) => {
   }
 });
 
-let queryTimer = null;
+// 列表内筛选会重绘输入框，输入法组字过程中不能重绘，否则拼音会被直接提交
+function onListQuery(el) {
+  const key = el.dataset.k;
+  const st = listState(key);
+  st.q = el.value;
+  st.page = 1;
+  rerenderList(key);
+  const input = $(`lq-${key}`);
+  if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+}
+
 document.addEventListener("input", (ev) => {
   const el = ev.target, kind = el.dataset.inp;
   if (!kind) return;
   if (kind === "listQ") {
-    const key = el.dataset.k;
-    const st = listState(key);
-    st.q = el.value;
-    st.page = 1;
-    rerenderList(key);
-    const input = $(`lq-${key}`);
-    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    if (!ev.isComposing) onListQuery(el);
     return;
   }
   if (kind === "q") {
     L.q = el.value;
-    clearTimeout(queryTimer);
-    queryTimer = setTimeout(async () => {
-      await loadWorks(true).catch((e) => toast(e.message));
-      const input = $("lbQuery");
-      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
-    }, 300);
+    if (!el.value && !ev.isComposing) loadWorks(true).catch((e) => toast(e.message));
   }
   if (kind === "mset" && M) M[el.dataset.k] = el.value;
   if (kind === "gloss" && M) { M.gloss[Number(el.dataset.i)][el.dataset.j] = el.value; M.glossDirty = true; }
 });
 
+document.addEventListener("compositionend", (ev) => {
+  const el = ev.target;
+  if (el.dataset && el.dataset.inp === "listQ") onListQuery(el);
+});
+
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") { if (M) closeModal(); else if (L.drawer) closeDrawer(); }
-  if (ev.key === "Enter" && M && ev.target.dataset.inp === "mset") {
+  if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229 && ev.target.id === "lbQuery") ACT.search();
+  if (ev.key === "Enter" && !ev.isComposing && M && ev.target.dataset.inp === "mset") {
     if (ev.target.dataset.k === "q") ACT.msearch();
     if (ev.target.dataset.k === "path") ACT.browseGo();
   }

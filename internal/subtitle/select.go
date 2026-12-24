@@ -128,8 +128,28 @@ func languageMatch(code, name, want string) bool {
 		n := strings.ToLower(name)
 		return containsAny(n, "english", "英语", "英文") && !containsAny(n, "chinese", "中文", "简", "繁")
 	default:
+		if info, ok := LangByCode(want); ok {
+			if got, ok := LangByCode(code); ok {
+				return got.Code == info.Code
+			}
+			if code != "" && code != "und" {
+				return false
+			}
+			return LangMentioned(info, name)
+		}
 		return code == want || strings.HasPrefix(code, want)
 	}
+}
+
+// LangMentioned reports whether a track or file name names the language.
+func LangMentioned(info LangInfo, name string) bool {
+	n := strings.ToLower(name)
+	for _, k := range info.Names {
+		if strings.Contains(n, k) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeLang(lang string) string {
@@ -142,6 +162,9 @@ func normalizeLang(lang string) string {
 	case "en", "eng", "english":
 		return "eng"
 	default:
+		if info, ok := LangByCode(lang); ok {
+			return info.Code
+		}
 		return lang
 	}
 }
@@ -153,7 +176,22 @@ func isBilingualName(name string) bool {
 	}
 	hasChi := containsAny(n, "chinese", "中文", "简体", "繁体", "簡體", "chs", "cht")
 	hasEng := containsAny(n, "english", "英文", "英语", "eng")
-	return hasChi && hasEng
+	if hasChi && hasEng {
+		return true
+	}
+	mentioned := 0
+	if hasChi {
+		mentioned++
+	}
+	if hasEng {
+		mentioned++
+	}
+	for _, info := range CommonLangs {
+		if LangMentioned(info, n) {
+			mentioned++
+		}
+	}
+	return mentioned >= 2
 }
 
 func TrackIsBilingual(t Track, primaryLang, secondaryLang string) bool {
@@ -207,6 +245,9 @@ func nameHasLang(name, lang string) bool {
 	case "eng":
 		return containsAny(name, "english", "英文", "英语", "eng")
 	default:
+		if info, ok := LangByCode(lang); ok {
+			return info.NameMentions(name)
+		}
 		return strings.Contains(name, normalizeLang(lang))
 	}
 }

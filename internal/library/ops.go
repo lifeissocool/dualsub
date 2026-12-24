@@ -299,7 +299,8 @@ func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
 		subs, _ := l.subsWhere("episode_id=? AND kind='embedded' AND bitmap=0", ep.ID)
 		var picked []Sub
 		for _, s := range subs {
-			if len(want) == 0 || want[langFamily(s.Lang)] || want[s.Lang] {
+			fam := langFamily(s.Lang)
+			if len(want) == 0 || want[fam] || want[s.Lang] || (want["other"] && fam != "bi" && fam != "zh" && fam != "en") {
 				picked = append(picked, s)
 			}
 		}
@@ -329,7 +330,7 @@ func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
 				tag = fmt.Sprintf("mkv%d", s.TrackNo)
 			}
 			text := subtitle.FormatSRT(c)
-			if s.Lang == "bi" || s.Lang == "bi-tw" {
+			if isBilingual(s.Lang) {
 				text = subtitle.FormatSRT(subtitle.StyleSingle(c))
 			}
 			saved, err := l.storeText(w, ep, text, ".srt", s.Lang, tag, req.Beside && langSeen[s.Lang] == 1)

@@ -279,10 +279,23 @@ func (l *Library) fetchOrLoadPack(ctx context.Context, cand online.Candidate) (*
 	return l.saveCachedPack(key, cand, fetched.Files)
 }
 
+// searchLanguages always includes Chinese and English, plus any other default languages from settings.
+func (l *Library) searchLanguages() string {
+	st := l.Settings()
+	parts := []string{"chs", "eng"}
+	for _, c := range []string{st.PrimaryLang, st.SecondaryLang} {
+		if c != "" && c != "chs" && c != "eng" {
+			parts = append(parts, c)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
 // SearchOnline caches online search results in memory for 15 minutes to cut down repeat API calls.
 func (l *Library) SearchOnline(ctx context.Context, query string) (online.SearchResult, error) {
-	key := strings.ToLower(strings.TrimSpace(query))
-	if key != "" {
+	langs := l.searchLanguages()
+	key := langs + "|" + strings.ToLower(strings.TrimSpace(query))
+	if key != langs+"|" {
 		l.searchMu.Lock()
 		if c, ok := l.searchCache[key]; ok && time.Since(c.at) < 15*time.Minute {
 			l.searchMu.Unlock()
@@ -290,8 +303,8 @@ func (l *Library) SearchOnline(ctx context.Context, query string) (online.Search
 		}
 		l.searchMu.Unlock()
 	}
-	res, err := online.Search(ctx, l.onlineCfg(), online.Query{Text: query})
-	if err == nil && len(res.Items) > 0 && key != "" {
+	res, err := online.Search(ctx, l.onlineCfg(), online.Query{Text: query, Languages: langs})
+	if err == nil && len(res.Items) > 0 && key != langs+"|" {
 		l.searchMu.Lock()
 		if l.searchCache == nil {
 			l.searchCache = map[string]cachedSearch{}
@@ -461,6 +474,9 @@ func (l *Library) packView(p *Pack, epIDs []int64) (PackView, error) {
 }
 
 func langRank(l string) int {
+	if strings.HasPrefix(l, "bi:") {
+		return 1
+	}
 	switch l {
 	case "bi":
 		return 0
@@ -610,7 +626,28 @@ func candName(c online.Candidate) string {
 	return r
 }
 
-var seasonTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:-s?(\d{1,2}))?(?:e\d|[^a-z0-9]|$)|第(\d{1,2})季`)
+var seasonTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:-s?(\d{1,2}))?(?:e\d|[^a-z0-9]|$)|第([\d一二三四五六七八九十两]{1,3})季`)
+
+// seasonNum parses "4", "四", "十二" (Chinese numerals up to 99).
+func seasonNum(s string) int {
+	if s == "" || (s[0] >= '0' && s[0] <= '9') {
+		return atoiSafe(s)
+	}
+	digits := map[rune]int{'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
+	n, cur := 0, 0
+	for _, r := range s {
+		if r == '十' {
+			if cur == 0 {
+				cur = 1
+			}
+			n += cur * 10
+			cur = 0
+			continue
+		}
+		cur = digits[r]
+	}
+	return n + cur
+}
 
 func normWords(s string) string {
 	var b strings.Builder
@@ -630,28 +667,10 @@ func normWords(s string) string {
 // candMatches reports whether a search result looks like it belongs to the work (and season, for shows).
 func candMatches(c online.Candidate, title string, season int, tv bool) bool {
 	text := c.Title + " " + c.Release
-	t := strings.TrimSpace(normWords(title))
-	if t == "" || !strings.Contains(normWords(text), " "+t+" ") {
+	if !titleMatches(text, title) {
 		return false
 	}
-	if !tv || season <= 0 {
-		return true
-	}
-	found := false
-	for _, m := range seasonTokenRe.FindAllStringSubmatch(text, -1) {
-		found = true
-		lo, hi := atoiSafe(m[1]), atoiSafe(m[2])
-		if m[3] != "" {
-			lo = atoiSafe(m[3])
-		}
-		if hi < lo {
-			hi = lo
-		}
-		if season >= lo && season <= hi {
-			return true
-		}
-	}
-	return !found
+	return !tv || seasonMatches(text, season)
 }
 
 func atoiSafe(s string) int {

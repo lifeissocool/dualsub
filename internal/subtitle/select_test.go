@@ -70,3 +70,26 @@ func TestMergeByStartTime(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestSuggestCommonLanguages(t *testing.T) {
+	tracks := []Track{
+		{Number: 2, Language: "jpn", Name: "Japanese", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 3, Language: "chi", Name: "简体中文", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 4, Language: "ko", Name: "", Codec: "S_TEXT/UTF8", Text: true},
+		{Number: 5, Language: "und", Name: "Français", Codec: "S_TEXT/UTF8", Text: true},
+	}
+	sug := Suggest(tracks, "chs", "jpn")
+	if sug.Primary == nil || sug.Primary.Number != 3 || sug.Secondary == nil || sug.Secondary.Number != 2 {
+		t.Fatalf("chs+jpn: %+v", sug)
+	}
+	sug = Suggest(tracks, "kor", "fra")
+	if sug.Primary == nil || sug.Primary.Number != 4 || sug.Secondary == nil || sug.Secondary.Number != 5 {
+		t.Fatalf("kor+fra: %+v", sug)
+	}
+	if OutputCode("ja") != "jpn" || OutputCode("fr") != "fra" {
+		t.Fatalf("output codes %s %s", OutputCode("ja"), OutputCode("fr"))
+	}
+	if !isBilingualName("日本語 / 中文") || isBilingualName("Japanese") {
+		t.Fatal("bilingual names")
+	}
+}

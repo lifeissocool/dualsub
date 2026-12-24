@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS glossaries(
 );
 CREATE INDEX IF NOT EXISTS idx_gloss_work ON glossaries(work_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS folder_rules(
+	dir TEXT PRIMARY KEY,
+	title TEXT NOT NULL DEFAULT '',
+	year INTEGER NOT NULL DEFAULT 0,
+	season INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ai_cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS online_packs(
 	key TEXT PRIMARY KEY,
@@ -346,7 +352,7 @@ func computeStatus(ep Episode, subs []Sub) string {
 	return "none"
 }
 
-// langFamily folds detailed language codes into bi/zh/en/other.
+// langFamily folds detailed language codes: bi (any bilingual) / zh / en / a common language code / other.
 func langFamily(lang string) string {
 	switch lang {
 	case "bi", "bi-tw":
@@ -355,6 +361,12 @@ func langFamily(lang string) string {
 		return "zh"
 	case "en":
 		return "en"
+	}
+	if isBilingual(lang) {
+		return "bi"
+	}
+	if _, ok := commonLang(lang); ok {
+		return lang
 	}
 	return "other"
 }

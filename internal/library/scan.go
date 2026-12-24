@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -136,8 +137,15 @@ func (l *Library) scan(ctx context.Context, report job.Report) (string, error) {
 	for _, e := range known {
 		byPath[e.VideoPath] = e
 	}
+	pl := l.newPlacer()
+	for dir, df := range dirs {
+		vs := append([]string(nil), df.videos...)
+		sort.Strings(vs)
+		pl.dirs[dir] = vs
+	}
+	keys := map[int64]string{}
 	seen := map[string]bool{}
-	probed, besideNew := 0, 0
+	probed, besideNew, regrouped := 0, 0, 0
 	for i, v := range videos {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -149,14 +157,22 @@ func (l *Library) scan(ctx context.Context, report job.Report) (string, error) {
 			continue
 		}
 		ep, ok := byPath[v]
+		place := pl.place(v)
 		if !ok || ep.VideoSize != st.Size() || ep.VideoMtime != st.ModTime().Unix() {
-			ep, err = l.indexVideo(ctx, v, st, ep, ok)
+			ep, err = l.indexVideo(ctx, v, st, ep, ok, place)
 			if err != nil {
 				continue
 			}
 			probed++
-		} else if ep.Missing {
-			_, _ = l.db.Exec("UPDATE episodes SET missing=0 WHERE id=?", ep.ID)
+		} else {
+			if ep.Missing {
+				_, _ = l.db.Exec("UPDATE episodes SET missing=0 WHERE id=?", ep.ID)
+				ep.Missing = false
+			}
+			if ne, changed, err := l.replace(ep, place, keys); err == nil && changed {
+				ep = ne
+				regrouped++
+			}
 		}
 		besideNew += l.importBeside(ep, assignSubs(v, dirs[filepath.Dir(v)]))
 	}
@@ -174,7 +190,11 @@ func (l *Library) scan(ctx context.Context, report job.Report) (string, error) {
 	l.verifyFiles()
 	l.cleanupOrphans()
 	l.refreshAllStatus()
-	return fmt.Sprintf("视频 %d 个，新索引 %d，视频旁新字幕 %d，字幕库新文件 %d，新缺失 %d", len(videos), probed, besideNew, libNew, missingNow), nil
+	msg := fmt.Sprintf("视频 %d 个，新索引 %d，视频旁新字幕 %d，字幕库新文件 %d，新缺失 %d", len(videos), probed, besideNew, libNew, missingNow)
+	if regrouped > 0 {
+		msg += fmt.Sprintf("，重新归类 %d", regrouped)
+	}
+	return msg, nil
 }
 
 // assignSubs returns the subtitle files in the directory that belong to video v (longest stem wins).
@@ -275,15 +295,9 @@ func workKey(title string, year int, typ string) string {
 	return k
 }
 
-func (l *Library) indexVideo(ctx context.Context, path string, st os.FileInfo, old Episode, hasOld bool) (Episode, error) {
-	title, year, tv, season, episode := parseVideo(path)
-	typ := "movie"
-	if tv {
-		typ = "tv"
-	} else {
-		year = yearOrZero(year)
-	}
-	w, err := l.ensureWork(workKey(title, year, typ), title, year, typ)
+func (l *Library) indexVideo(ctx context.Context, path string, st os.FileInfo, old Episode, hasOld bool, p placement) (Episode, error) {
+	season, episode := p.season, p.episode
+	w, err := l.ensureWork(p.key(), p.title, p.year, p.typ())
 	if err != nil {
 		return Episode{}, err
 	}
@@ -351,6 +365,12 @@ func trackLang(t subtitle.Track) string {
 		return "zh"
 	case lang == "eng" || lang == "en" || strings.HasPrefix(lang, "en-") || containsAny(n, "english", "英文"):
 		return "en"
+	}
+	if info, ok := subtitle.LangByCode(lang); ok {
+		return info.Lib
+	}
+	if info, ok := subtitle.LangByName(n); ok {
+		return info.Lib
 	}
 	return "other"
 }

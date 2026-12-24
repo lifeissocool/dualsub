@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"dualsub/internal/subtitle"
 )
 
 var (
@@ -117,7 +119,23 @@ func splitLangs(raw string) []string {
 	if len(parts) == 1 {
 		return langCodes(parts[0], "")
 	}
-	return langCodes(parts[0], parts[1])
+	out := []string{}
+	for _, p := range parts {
+		out = append(out, langCodes(p, "")...)
+	}
+	seen := map[string]bool{}
+	uniq := []string{}
+	for _, v := range out {
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		uniq = append(uniq, v)
+	}
+	if len(uniq) == 0 {
+		return langCodes("chs", "eng")
+	}
+	return uniq
 }
 
 func langFamily(v string) string {
@@ -134,6 +152,9 @@ func langFamily(v string) string {
 		return "ze"
 	case "eng", "en", "english":
 		return "en"
+	}
+	if info, ok := subtitle.LangByCode(v); ok {
+		return info.Lib
 	}
 	if strings.Contains(v, "zh-cn") || strings.Contains(v, "chs") || strings.Contains(v, "简") {
 		return "zh-cn"

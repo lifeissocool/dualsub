@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"dualsub/internal/online"
+	"dualsub/internal/subtitle"
 )
 
 func TestParseVideo(t *testing.T) {
@@ -25,6 +26,106 @@ func TestParseVideo(t *testing.T) {
 		title, year, tv, s, e := parseVideo(c.path)
 		if title != c.title || year != c.year || tv != c.tv || s != c.season || e != c.episode {
 			t.Errorf("%s => %q %d %v S%dE%d", c.path, title, year, tv, s, e)
+		}
+	}
+}
+
+func TestFolderRulePlacement(t *testing.T) {
+	dir := "/v/某剧 (2021)"
+	p := &placer{
+		rules: map[string]FolderRule{dir: {Dir: dir}},
+		dirs: map[string][]string{
+			dir:               {dir + "/01.mkv", dir + "/02.mkv"},
+			dir + "/Season 2": {dir + "/Season 2/[Grp] Show 2 - 03 [1080p][ABCD1234].mkv", dir + "/Season 2/[Grp] Show 2 - 04 [1080p][EF015678].mkv"},
+			dir + "/x":        {dir + "/x/Show 2 07 1080p x265.mkv", dir + "/x/Show 2 08 1080p x265.mkv"},
+			dir + "/y":        {dir + "/y/Show.EP12.2160p.mkv", dir + "/y/Show.S03E05.mkv", dir + "/y/bonus.mkv", dir + "/y/zz.mkv"},
+		},
+		nums: map[string][]int{},
+	}
+	cases := []struct {
+		path       string
+		season, ep int
+	}{
+		{dir + "/02.mkv", 1, 2},
+		{dir + "/Season 2/[Grp] Show 2 - 04 [1080p][EF015678].mkv", 2, 4},
+		{dir + "/x/Show 2 08 1080p x265.mkv", 1, 8},
+		{dir + "/y/Show.EP12.2160p.mkv", 1, 12},
+		{dir + "/y/Show.S03E05.mkv", 3, 5},
+		{dir + "/y/zz.mkv", 1, 4},
+	}
+	for _, c := range cases {
+		pl := p.place(c.path)
+		if !pl.tv || pl.title != "某剧" || pl.year != 2021 || pl.season != c.season || pl.episode != c.ep {
+			t.Errorf("%s => %+v", c.path, pl)
+		}
+	}
+	if pl := p.place("/v/other/Inception.2010.mkv"); pl.tv || pl.title != "Inception" {
+		t.Errorf("unruled => %+v", pl)
+	}
+}
+
+func TestBiLangAndNaming(t *testing.T) {
+	cases := []struct{ a, b, want string }{
+		{"zh", "en", "bi"},
+		{"en", "zh-tw", "bi-tw"},
+		{"zh", "ja", "bi:zh+ja"},
+		{"ja", "en", "bi:ja+en"},
+		{"zh-tw", "ko", "bi:zh-tw+ko"},
+		{"fr", "de", "bi:fr+de"},
+	}
+	for _, c := range cases {
+		got, err := biLang(c.a, c.b)
+		if err != nil || got != c.want {
+			t.Errorf("biLang(%s,%s) = %q, %v; want %q", c.a, c.b, got, err, c.want)
+		}
+	}
+	for _, c := range [][2]string{{"zh", "zh-tw"}, {"en", "en"}, {"zh", "other"}, {"zh", "bi"}} {
+		if got, err := biLang(c[0], c[1]); err == nil {
+			t.Errorf("biLang(%s,%s) should fail, got %q", c[0], c[1], got)
+		}
+	}
+
+	s := defaultSettings().normalize("/lib", nil)
+	for lang, want := range map[string]string{"bi:zh+ja": "chs-jpn", "bi:ja+en": "jpn-eng", "ja": "jpn", "bi:zh-tw+ko": "cht-kor"} {
+		if got := s.suffixFor(lang); got != want {
+			t.Errorf("suffixFor(%s) = %s, want %s", lang, got, want)
+		}
+	}
+	s.Naming = "iso"
+	for lang, want := range map[string]string{"bi:zh+ja": "zh", "bi:ja+en": "ja", "fr": "fr"} {
+		if got := s.suffixFor(lang); got != want {
+			t.Errorf("iso suffixFor(%s) = %s, want %s", lang, got, want)
+		}
+	}
+
+	if LangLabel("bi:zh+ja") != "中日双语" || LangLabel("ja") != "日语" || LangLabel("bi") != "中英双语" {
+		t.Error("labels")
+	}
+	if langFamily("bi:zh+ja") != "bi" || langFamily("ja") != "ja" || langFamily("xx") != "other" {
+		t.Error("families")
+	}
+	if codeLang("jpn") != "ja" || codeLang("chs") != "zh" || codeLang("cht") != "zh-tw" {
+		t.Error("codeLang")
+	}
+	if !sameBiPair("bi", "zh", "en") || !sameBiPair("bi-tw", "zh", "en") || sameBiPair("bi:zh+ja", "zh", "en") ||
+		!sameBiPair("bi:ja+en", "en", "ja") || !sameBiPair("bi:ja+en", "ja", "en") {
+		t.Error("sameBiPair")
+	}
+	st := Settings{PrimaryLang: "jpn", SecondaryLang: "xyz"}.normalize("/lib", nil)
+	if st.PrimaryLang != "jpn" || st.SecondaryLang != "eng" {
+		t.Errorf("settings %+v", st)
+	}
+}
+
+func TestTrackLangCommon(t *testing.T) {
+	for _, c := range []struct {
+		name, lang, want string
+	}{
+		{"", "jpn", "ja"}, {"日本語", "und", "ja"}, {"", "kor", "ko"}, {"French", "", "fr"}, {"", "ger", "de"}, {"", "spa", "es"},
+		{"", "chi", "zh"}, {"", "eng", "en"}, {"简英双语", "chi", "bi"}, {"", "xxx", "other"},
+	} {
+		if got := trackLang(subtitle.Track{Name: c.name, Language: c.lang}); got != c.want {
+			t.Errorf("trackLang(%q,%q) = %q want %q", c.name, c.lang, got, c.want)
 		}
 	}
 }
@@ -102,5 +203,63 @@ func TestCandMatches(t *testing.T) {
 	}
 	if candName(online.Candidate{Title: "x", Release: "不知道"}) != "x" {
 		t.Error("placeholder release should fall back to title")
+	}
+}
+
+func TestOneClickMatching(t *testing.T) {
+	title := "怪奇物语 Stranger Things"
+	for _, c := range []struct {
+		text string
+		want bool
+	}{
+		{"Stranger.Things.S04.1080p.WEB", true},
+		{"怪奇物语第四季 简繁英双语", true},
+		{"Stranger Thing S04", false},
+		{"Things S04", false},
+	} {
+		if got := titleMatches(c.text, title); got != c.want {
+			t.Errorf("titleMatches(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+	if !candMatches(online.Candidate{Title: "怪奇物语 第四季"}, title, 4, true) || candMatches(online.Candidate{Title: "怪奇物语 第三季"}, title, 4, true) {
+		t.Error("season check after split title")
+	}
+	for s, want := range map[string]int{"4": 4, "四": 4, "十": 10, "十二": 12, "二十一": 21} {
+		if got := seasonNum(s); got != want {
+			t.Errorf("seasonNum(%q) = %d, want %d", s, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		cand online.Candidate
+		a, b string
+		want int
+	}{
+		{online.Candidate{Language: "双语", Bilingual: true}, "zh", "en", 3},
+		{online.Candidate{Language: "简体&英文"}, "zh", "en", 3},
+		{online.Candidate{Language: "双语", Bilingual: true}, "zh", "ja", 2},
+		{online.Candidate{Language: "简体 日语"}, "zh", "ja", 3},
+		{online.Candidate{Language: "en"}, "zh", "en", 1},
+		{online.Candidate{Language: "ja"}, "zh", "en", 0},
+		{online.Candidate{Title: "x"}, "zh", "en", 1},
+	} {
+		if got := candPairScore(c.cand, c.a, c.b); got != c.want {
+			t.Errorf("candPairScore(%+v, %s+%s) = %d, want %d", c.cand.Language, c.a, c.b, got, c.want)
+		}
+	}
+
+	ps, ss := Slot{Lang: "zh", Rule: "auto"}, Slot{Lang: "en", Rule: "auto"}
+	subs := []Sub{{ID: 1, Kind: "file", Origin: "local", Lang: "zh"}, {ID: 2, Kind: "file", Origin: "local", Lang: "en"}}
+	if src, to := pairSource(subs, ps, ss); src == nil || src.ID != 2 || to != "zh" {
+		t.Errorf("pairSource prefers English source, got %+v → %s", src, to)
+	}
+	if src, to := pairSource(subs[:1], ps, Slot{Lang: "ja", Rule: "auto"}); src == nil || src.ID != 1 || to != "ja" {
+		t.Errorf("pairSource zh → ja, got %+v → %s", src, to)
+	}
+	if !hasPairBi([]Sub{{Lang: "bi"}}, ps, ss) || hasPairBi([]Sub{{Lang: "bi:zh+ja"}}, ps, ss) {
+		t.Error("hasPairBi should only accept the configured pair")
+	}
+	if q := packQuery(&Pack{Name: "Stranger.Things.S04.1080p.chs.eng.zip"}); q != "Stranger Things" {
+		t.Errorf("packQuery = %q", q)
 	}
 }
