@@ -618,34 +618,57 @@ function packPane() {
   if (!M.pack) return `<div class="lb-pane"><div class="lb-note">${M.kind === "online" ? "在左边选一个结果，会先下载整包再自动对应到每一集。" : "在左边选一个字幕文件或压缩包。"}</div></div>`;
   const p = M.pack;
   if (!p.versions || !p.versions.length) return `<div class="lb-pane"><div class="lb-note warn">包里没有可用的字幕文件。</div></div>`;
+  const multi = M.kind === "import";
+  if (multi && !M.vers) M.vers = new Set(p.versions.filter((x) => x.matched > 0).map((x) => x.key));
   const v = p.versions.find((x) => x.key === M.ver) || p.versions[0];
   M.ver = v.key;
-  const vers = p.versions.map((x) => `<label class="lb-ver ${x.key === v.key ? "active" : ""}">
-      <input type="radio" name="ver" data-chg="mset" data-k="ver" value="${h(x.key)}" ${x.key === v.key ? "checked" : ""} />
+  const isOn = (x) => (multi ? M.vers.has(x.key) : x.key === v.key);
+  const vers = p.versions.map((x) => `<label class="lb-ver ${isOn(x) ? "active" : ""}">
+      ${multi
+        ? `<input type="checkbox" data-chg="mver" data-arg="${h(x.key)}" ${isOn(x) ? "checked" : ""} />`
+        : `<input type="radio" name="ver" data-chg="mset" data-k="ver" value="${h(x.key)}" ${isOn(x) ? "checked" : ""} />`}
       <div><div class="lb-ver-title">${h(x.label)} ${langChip(x.lang)}<span class="chip">${h(x.format.toUpperCase())}</span><span class="chip mute">${x.count} 个文件</span><span class="chip ${x.matched === M.scope.length ? "ok" : x.matched ? "warn" : "mute"}">对上 ${x.matched}/${M.scope.length}</span></div>
       ${x.sample && x.sample.length ? `<div class="lb-sample"><div>${h(x.sample[0])}</div></div>` : `<div class="muted lb-mono">${h(x.example)}</div>`}</div>
     </label>`).join("");
+  const chosen = p.versions.filter(isOn);
   let n = 0;
-  const rows = v.mapping.map((m) => {
-    const e = epById(m.episodeId);
-    if (m.file) n++;
-    const st = !m.file ? `<span class="chip mute">包里没有</span>` : m.existing ? `<span class="chip warn">替换已有</span>` : `<span class="chip ok">新增</span>`;
-    const target = `${stemOf(e)}.${suffixFor(v.lang)}.${v.format}`;
-    return `<tr class="${m.file ? "" : "dim"}"><td>${h(m.code)}</td>
-      <td>${m.file ? `<div class="lb-mono">${h(m.file)}</div><div class="lb-mono to">→ ${h(target)}</div>` : "—"}</td><td>${st}</td></tr>`;
+  let covered = 0;
+  const rows = M.scope.map((epId) => {
+    const e = epById(epId);
+    const hits = [];
+    let code = e ? e.code : "";
+    chosen.forEach((x) => {
+      const m = x.mapping.find((mm) => mm.episodeId === epId);
+      if (!m) return;
+      code = m.code || code;
+      if (m.file) hits.push({ m, x });
+    });
+    n += hits.length;
+    if (hits.length) covered++;
+    if (!hits.length) {
+      return `<tr class="dim"><td>${h(code)}</td><td>—</td><td><span class="chip mute">${chosen.length ? "包里没有" : "未选版本"}</span></td></tr>`;
+    }
+    return hits.map(({ m, x }, i) => {
+      const st = m.existing ? `<span class="chip warn">替换已有</span>` : `<span class="chip ok">新增</span>`;
+      const target = `${stemOf(e)}.${suffixFor(x.lang)}.${x.format}`;
+      return `<tr><td>${i === 0 ? h(code) : ""}</td>
+        <td><div class="lb-mono">${h(m.file)}</div><div class="lb-mono to">→ ${h(target)}</div></td><td>${st}</td></tr>`;
+    }).join("");
   }).join("");
   M.count = n;
   return `<div class="lb-pane">
-    <div class="lb-section-title">① 选版本 <span class="muted">包里 ${p.files} 个文件，按语言和格式归类</span>${p.cached ? ` <span class="chip ok">已命中本地缓存</span>` : ""}</div>
+    <div class="lb-section-title">① ${multi ? "选要导入的版本（可多选）" : "选版本"} <span class="muted">${multi ? `已选 ${p.files} 个文件，按语言和格式归类` : `包里 ${p.files} 个文件，按语言和格式归类`}</span>${p.cached ? ` <span class="chip ok">已命中本地缓存</span>` : ""}</div>
     <div class="lb-vers">${vers}</div>
-    <div class="lb-section-title">② 对照表 <span class="muted">${n}/${M.scope.length} 集能对上；绿色是放到视频旁时的名字</span></div>
+    <div class="lb-section-title">② 对照表 <span class="muted">${covered}/${M.scope.length} 集能对上${multi ? `，共 ${n} 个字幕` : ""}；绿色是放到视频旁时的名字</span></div>
     <div class="lb-table-wrap"><table class="lb-map"><thead><tr><th>集</th><th>包内文件 → 保存为</th><th>状态</th></tr></thead><tbody>${rows}</tbody></table></div>
   </div>`;
 }
 
 function applyPack() {
   if (!M.pack) return;
-  runTask(libApi("/pack/apply", { packId: M.pack.id, version: M.ver, episodeIds: M.scope, beside: M.beside }), `开始入库 ${M.count} 个字幕`);
+  const body = { packId: M.pack.id, version: M.ver, episodeIds: M.scope, beside: M.beside };
+  if (M.kind === "import" && M.vers) body.versions = [...M.vers];
+  runTask(libApi("/pack/apply", body), `开始入库 ${M.count} 个字幕`);
 }
 
 // --- online ---
@@ -718,18 +741,27 @@ function openLibOnline() {
 function openImport() {
   const first = L.episodes.find((e) => e.videoPath);
   openModal(baseModal({
-    kind: "import", path: "", parent: "", entries: [], file: "", pack: null, count: 0,
+    kind: "import", path: "", parent: "", entries: [], files: new Set(), pack: null, count: 0, seq: 0,
     view() {
+      const selectable = M.entries.filter((x) => !x.dir);
+      const selCount = M.files.size;
+      const allSel = selectable.length > 0 && selCount === selectable.length;
+      const bar = selectable.length ? `<div class="lb-miss-bar" style="padding:0 0 8px;margin-bottom:6px">
+          <span class="muted">已选 ${selCount} / ${selectable.length}</span>
+          <div class="lb-miss-ops">
+            <button class="sm" data-act="pickAllFiles">${allSel ? "清空选择" : "全选当前文件"}</button>
+          </div>
+        </div>` : "";
       const items = M.entries.map((x) => x.dir
         ? `<button class="lb-file" data-act="browseDir" data-arg="${h(x.path)}"><span>📁 ${h(x.name)}</span><span class="muted">目录</span></button>`
-        : `<button class="lb-file ${M.file === x.path ? "active" : ""}" data-act="pickFile" data-arg="${h(x.path)}"><span>${h(x.name)}</span><span class="muted">${x.pack ? "压缩包" : "字幕"} · ${formatSize(x.size)}</span></button>`).join("")
+        : `<button class="lb-file ${M.files.has(x.path) ? "active" : ""}" data-act="pickFile" data-arg="${h(x.path)}"><span>${M.files.has(x.path) ? "☑ " : "☐ "}${h(x.name)}</span><span class="muted">${x.pack ? "压缩包" : "字幕"} · ${formatSize(x.size)}</span></button>`).join("")
         || `<div class="empty">这个目录里没有字幕文件或压缩包</div>`;
       return {
         wide: true,
         title: `导入本地字幕 · ${seasonLabel()}`,
-        sub: `${h(scopeText(M.scope))}。支持 srt / ass / ssa / vtt，以及 zip / rar / 7z 压缩包，会自动解压并按集对应。`,
+        sub: `${h(scopeText(M.scope))}。可多选文件批量导入，支持 srt / ass / ssa / vtt，以及 zip / rar / 7z 压缩包，会自动解压并按集对应。`,
         body: `<div class="lb-browse-path"><button class="sm" data-act="browseUp" ${M.parent ? "" : "disabled"}>上级</button><input data-inp="mset" data-k="path" value="${h(M.path)}" aria-label="目录" /><button class="sm" data-act="browseGo">打开</button></div>
-          <div class="lb-split"><div class="lb-file-list">${items}</div>${packPane()}</div>`,
+          <div class="lb-split"><div class="lb-file-list">${bar}${items}</div>${packPane()}</div>`,
         foot: `${besideOption()}<button class="primary" data-act="mrun" ${M.pack && M.count ? "" : "disabled"}>${M.pack ? `导入 ${M.count} 个字幕` : "导入字幕"}</button>`,
       };
     },
@@ -738,26 +770,49 @@ function openImport() {
         const data = await api(`/api/browse?path=${encodeURIComponent(path || "")}`);
         M.path = data.path; M.parent = data.parent;
         M.entries = (data.entries || []).filter((x) => x.dir || x.sub || x.pack);
+        M.files = new Set(); M.pack = null; M.packErr = ""; M.packLoading = false; M.count = 0;
       } catch (err) {
         toast(err.message);
       }
       drawModal();
     },
-    async pick(path) {
-      M.file = path; M.pack = null; M.packErr = ""; M.packLoading = true;
+    async loadPicked() {
+      const paths = [...M.files];
+      const seq = ++M.seq;
+      if (!paths.length) {
+        M.pack = null; M.packErr = ""; M.packLoading = false; M.count = 0;
+        drawModal();
+        return;
+      }
+      M.pack = null; M.packErr = ""; M.packLoading = true;
       drawModal();
       const me = M;
       try {
-        const pack = await libApi("/pack/local", { path, episodeIds: M.scope });
-        if (M !== me || M.file !== path) return;
+        const pack = await libApi("/pack/local", { paths, episodeIds: M.scope });
+        if (M !== me || M.seq !== seq) return;
         M.pack = pack;
+        M.vers = null;
         M.ver = (pack.versions.find((v) => v.matched > 0) || pack.versions[0] || {}).key;
       } catch (err) {
-        if (M !== me) return;
+        if (M !== me || M.seq !== seq) return;
         M.packErr = err.message;
       }
       M.packLoading = false;
       drawModal();
+    },
+    pick(path) {
+      if (M.files.has(path)) M.files.delete(path);
+      else M.files.add(path);
+      M.loadPicked();
+    },
+    pickAll() {
+      const selectable = M.entries.filter((x) => !x.dir);
+      if (selectable.length && M.files.size === selectable.length) {
+        M.files = new Set();
+      } else {
+        M.files = new Set(selectable.map((x) => x.path));
+      }
+      M.loadPicked();
     },
     run: applyPack,
   }));
@@ -1377,6 +1432,7 @@ const ACT = {
   msearch() { if (M && M.search) M.search(); },
   pickResult(i) { M.pick(Number(i)); },
   pickFile(p) { M.pick(p); },
+  pickAllFiles() { M.pickAll(); },
   browseDir(p) { M.browse(p); },
   browseUp() { M.browse(M.parent); },
   browseGo() { M.browse(M.path); },
@@ -1443,6 +1499,12 @@ document.addEventListener("change", (ev) => {
       renderManage();
       break;
     case "lang": M.langs[el.dataset.arg] = el.checked; drawModal(); break;
+    case "mver": {
+      if (!M || !M.vers) break;
+      if (el.checked) M.vers.add(el.dataset.arg); else M.vers.delete(el.dataset.arg);
+      drawModal();
+      break;
+    }
     case "listF": {
       const key = el.dataset.k;
       const st = listState(key);

@@ -312,18 +312,31 @@ func (s *Server) libPackOnline(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) libPackLocal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Path       string  `json:"path"`
-		EpisodeIDs []int64 `json:"episodeIds"`
+		Path       string   `json:"path"`
+		Paths      []string `json:"paths"`
+		EpisodeIDs []int64  `json:"episodeIds"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	abs, err := s.resolve(req.Path)
-	if err != nil {
-		writeErr(w, 400, err)
+	rawPaths := req.Paths
+	if len(rawPaths) == 0 && strings.TrimSpace(req.Path) != "" {
+		rawPaths = []string{req.Path}
+	}
+	if len(rawPaths) == 0 {
+		writeErr(w, 400, fmt.Errorf("请至少选择一个文件"))
 		return
 	}
-	view, err := s.lib.LocalPack(abs, req.EpisodeIDs)
+	var absPaths []string
+	for _, p := range rawPaths {
+		abs, err := s.resolve(p)
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		absPaths = append(absPaths, abs)
+	}
+	view, err := s.lib.LocalPack(absPaths, req.EpisodeIDs)
 	reply(w, view, err)
 }
 

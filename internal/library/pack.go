@@ -313,21 +313,36 @@ func (l *Library) OnlinePack(ctx context.Context, cand online.Candidate, epIDs [
 }
 
 // LocalPack imports a subtitle file or archive from disk.
-func (l *Library) LocalPack(path string, epIDs []int64) (PackView, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return PackView{}, err
+func (l *Library) LocalPack(paths []string, epIDs []int64) (PackView, error) {
+	if len(paths) == 0 {
+		return PackView{}, fmt.Errorf("请至少选择一个字幕文件或压缩包")
 	}
 	tmp, err := os.MkdirTemp("", "dualsub-import-*")
 	if err != nil {
 		return PackView{}, err
 	}
 	defer os.RemoveAll(tmp)
-	files, err := online.ExtractSubtitles(raw, filepath.Base(path), tmp)
-	if err != nil {
-		return PackView{}, err
+	var all []online.FileChoice
+	for i, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return PackView{}, err
+		}
+		subTmp := filepath.Join(tmp, fmt.Sprintf("f%03d", i))
+		if err := os.MkdirAll(subTmp, 0755); err != nil {
+			return PackView{}, err
+		}
+		files, err := online.ExtractSubtitles(raw, filepath.Base(path), subTmp)
+		if err != nil {
+			return PackView{}, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		all = append(all, files...)
 	}
-	p, err := newPack(filepath.Base(path), "local", files)
+	name := filepath.Base(paths[0])
+	if len(paths) > 1 {
+		name = fmt.Sprintf("%s 等 %d 个文件", name, len(paths))
+	}
+	p, err := newPack(name, "local", all)
 	if err != nil {
 		return PackView{}, err
 	}
@@ -462,10 +477,11 @@ func langRank(l string) int {
 }
 
 type ApplyRequest struct {
-	PackID     string  `json:"packId"`
-	Version    string  `json:"version"`
-	EpisodeIDs []int64 `json:"episodeIds"`
-	Beside     bool    `json:"beside"`
+	PackID     string   `json:"packId"`
+	Version    string   `json:"version"`
+	Versions   []string `json:"versions"`
+	EpisodeIDs []int64  `json:"episodeIds"`
+	Beside     bool     `json:"beside"`
 }
 
 func (l *Library) StartApplyPack(req ApplyRequest) (job.Snapshot, error) {
@@ -477,45 +493,83 @@ func (l *Library) StartApplyPack(req ApplyRequest) (job.Snapshot, error) {
 	if err != nil {
 		return job.Snapshot{}, err
 	}
-	var ver *PackVersion
+	keys := req.Versions
+	if len(keys) == 0 && req.Version != "" {
+		keys = []string{req.Version}
+	}
+	want := map[string]bool{}
+	for _, k := range keys {
+		want[k] = true
+	}
+	type entry struct {
+		ep    Episode
+		file  string
+		lang  string
+		label string
+	}
+	var entries []entry
+	found := 0
 	for i := range view.Versions {
-		if view.Versions[i].Key == req.Version {
-			ver = &view.Versions[i]
+		ver := view.Versions[i]
+		if !want[ver.Key] {
+			continue
+		}
+		found++
+		for _, m := range ver.Mapping {
+			if m.File == "" {
+				continue
+			}
+			e, err := l.getEpisode(m.EpisodeID)
+			if err != nil {
+				continue
+			}
+			entries = append(entries, entry{ep: e, file: m.File, lang: ver.Lang, label: ver.Label})
 		}
 	}
-	if ver == nil {
+	if found == 0 {
 		return job.Snapshot{}, fmt.Errorf("找不到所选版本")
 	}
-	var eps []Episode
-	files := map[int64]string{}
-	for _, m := range ver.Mapping {
-		if m.File == "" {
-			continue
-		}
-		e, err := l.getEpisode(m.EpisodeID)
-		if err != nil {
-			continue
-		}
-		eps = append(eps, e)
-		files[e.ID] = m.File
+	if len(entries) == 0 {
+		return job.Snapshot{}, fmt.Errorf("所选版本没有对应到任何所选剧集")
 	}
-	if len(eps) == 0 {
-		return job.Snapshot{}, fmt.Errorf("这个版本没有对应到任何所选剧集")
+	eps := make([]Episode, len(entries))
+	for i, en := range entries {
+		eps[i] = en.ep
 	}
 	items, title := l.taskItems(eps)
+	multi := found > 1
+	for i := range items {
+		items[i].Key = fmt.Sprintf("%s:%d", items[i].Key, i)
+		if multi {
+			items[i].Label += " · " + entries[i].label
+		}
+	}
+	if len(entries) > 1 {
+		seen := map[int64]bool{}
+		var uniq []Episode
+		for _, e := range eps {
+			if !seen[e.ID] {
+				seen[e.ID] = true
+				uniq = append(uniq, e)
+			}
+		}
+		_, title = l.taskItems(uniq)
+		if len(uniq) != len(entries) {
+			title = fmt.Sprintf("%s · %d 个字幕", title, len(entries))
+		}
+	}
 	return l.jobs.StartTask(OriginLabel(p.Origin)+" 入库 · "+title, "import", items, func(ctx context.Context, i int, report job.Report) (job.TaskResult, error) {
-		e := eps[i]
-		name := files[e.ID]
+		en := entries[i]
 		var src online.FileChoice
 		for _, f := range p.Files {
-			if f.Name == name {
+			if f.Name == en.file {
 				src = f
 			}
 		}
 		if src.Path == "" {
-			return job.TaskResult{}, fmt.Errorf("包里找不到 %s", name)
+			return job.TaskResult{}, fmt.Errorf("包里找不到 %s", en.file)
 		}
-		return l.storePackFile(e, src, ver.Lang, p.Origin, req.Beside)
+		return l.storePackFile(en.ep, src, en.lang, p.Origin, req.Beside)
 	}, nil)
 }
 
