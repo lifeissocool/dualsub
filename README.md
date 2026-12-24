@@ -93,6 +93,67 @@ VIDEOS_DIR=/volume1/videos docker compose up -d --build
 
 浏览器打开 `http://NAS地址:8787`。
 
+### 数据与配置目录
+
+程序会写两类数据，容器里都要挂载出来，否则重建容器后会丢失：
+
+| 内容 | 位置 | 说明 |
+|---|---|---|
+| **配置目录** | `DUALSUB_DATA`；未设置时为系统用户配置目录下的 `dualsub` | 存放下面两个文件 |
+| 字幕源密钥 `online.json` | `<配置目录>/online.json` | 设置页里「字幕源配置」保存的 Token / Key |
+| **SQLite 索引库** `library.db` | `<配置目录>/library.db`（运行时还会有 `library.db-wal`、`library.db-shm`） | 媒体库索引、字幕记录、设置页里的各项设置、AI 翻译缓存、术语表、文件夹剧集规则、已下载字幕包记录。**请连同 wal / shm 一起备份，不要只拷 `.db`** |
+| **字幕库目录** | 设置页「字幕库目录」；默认 `DUALSUB_LIBRARY`，未设置时为 `<第一个视频根目录>/字幕库`（容器内即 `/videos/字幕库`） | 提取、下载、合并后的字幕文件，以及在线字幕包缓存 `_packs/` |
+
+配置目录的默认位置（`DUALSUB_DATA` 未设置时）：
+
+- 容器内（root 用户）：`/root/.config/dualsub`
+- Linux：`$XDG_CONFIG_HOME/dualsub`，通常是 `~/.config/dualsub`
+- macOS：`~/Library/Application Support/dualsub`
+- Windows：`%AppData%\dualsub`
+
+#### Docker 挂载
+
+`docker-compose.yml` 已经挂载了两个目录：
+
+```yaml
+volumes:
+  - "${VIDEOS_DIR:-/videos}:/videos"                      # 视频；默认的字幕库目录 /videos/字幕库 也在这里
+  - "${DUALSUB_CONFIG_DIR:-./config}:/root/.config/dualsub"  # online.json + library.db
+```
+
+- `DUALSUB_CONFIG_DIR` 指向宿主机上一个固定目录（例如 `/volume1/docker/dualsub/config`），里面会出现 `online.json` 和 `library.db`。
+- 字幕库目录默认在视频目录下，随 `/videos` 一起持久化。如果想把字幕库放在别处，再多挂一个目录，并在设置页把「字幕库目录」改成容器内的这个路径：
+
+```yaml
+    environment:
+      DUALSUB_LIBRARY: "/library"        # 可选，也可以只在设置页里改
+    volumes:
+      - "/volume1/subtitles:/library"
+```
+
+不用 Compose 时：
+
+```bash
+docker run -d --name dualsub --restart unless-stopped \
+  -p 8787:8787 \
+  -e DUALSUB_ROOT=/videos \
+  -v /volume1/videos:/videos \
+  -v /volume1/docker/dualsub/config:/root/.config/dualsub \
+  dualsub:latest
+```
+
+也可以不依赖 `/root/.config`，显式指定配置目录：
+
+```bash
+  -e DUALSUB_DATA=/data -v /volume1/docker/dualsub/config:/data
+```
+
+注意：
+
+- 视频目录必须可写（至少字幕库目录和「放到视频旁」要写入），不要用 `:ro` 挂载。
+- 视频在容器内的路径（`/videos/...`）会记录在 `library.db` 里。以后调整挂载点时，请保持容器内路径不变，否则索引会认为视频缺失，需要重新扫描。
+- 同一份 `library.db` 只能同时被一个容器使用。
+
 ### 查看日志
 
 ```bash
@@ -142,7 +203,9 @@ GOOS=linux GOARCH=arm64 go build -o dist/dualsub-linux-arm64 .
 | `DUALSUB_ADDR` | `:8787` | 网页监听地址 |
 | `DUALSUB_ROOT` | `/videos` | 允许浏览的根目录，多个目录用逗号分隔 |
 | `VIDEOS_DIR` | `/videos` | Compose / 启动脚本挂载的宿主机视频目录 |
-| `DUALSUB_CONFIG_DIR` | `./config` | Compose 挂载的字幕源配置目录，对应容器内 `/root/.config/dualsub` |
+| `DUALSUB_CONFIG_DIR` | `./config` | Compose 挂载的宿主机配置目录，对应容器内 `/root/.config/dualsub`（存放 `online.json` 和 `library.db`） |
+| `DUALSUB_DATA` | 系统用户配置目录下的 `dualsub` | 程序实际使用的配置目录，存放 `online.json` 和 `library.db`；容器内默认 `/root/.config/dualsub` |
+| `DUALSUB_LIBRARY` | `<第一个根目录>/字幕库` | 字幕库目录的默认值，设置页里可以改 |
 | `DUALSUB_PORT` | `8787` | 映射到宿主机的端口 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `DUALSUB_ASSRT_TOKEN` | 空 | Assrt API Token |
