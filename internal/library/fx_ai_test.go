@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"dualsub/internal/subtitle"
 )
@@ -29,7 +30,7 @@ func TestFxBatchBodyCarriesContextTimingAndSecondary(t *testing.T) {
 		{Pri: "第四句", StartMs: 64000, EndMs: 65000},
 	}
 	body := fxBatchBody(lines, 2, 3)
-	for _, want := range []string{"上文", "- 第一句", "- 第二句", "1. [01:02 · 1.5s] 快跑！ || Run!", "下文", "- 第四句"} {
+	for _, want := range []string{"上文", "- [00:00] 第一句", "- [00:01] 第二句", "1. [01:02 · 1.5s] 快跑！ || Run!", "下文", "- [01:04] 第四句"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("batch body missing %q:\n%s", want, body)
 		}
@@ -93,7 +94,7 @@ func TestDirectorReplyParsingAndMoodDefaults(t *testing.T) {
 	reply := "好的：\n```json\n{\"mood\":\"comedy\",\"cues\":[{\"i\":1,\"type\":\"dialogue\",\"tone\":\"excited\",\"keywords\":[\"冲啊\"],\"emphasis\":2," +
 		"\"fx\":{\"enter\":\"bounce\",\"enterMs\":240,\"accent\":\"shake\",\"scale\":999,\"rotate\":30,\"color\":\"#ffe066\",\"perChar\":\"rainbow\"}}," +
 		"{\"i\":2,\"tone\":\"whisper\"}]}\n```"
-	mood, items, err := parseFxReply(reply, false)
+	mood, items, _, err := parseFxReply(reply, false)
 	if err != nil || mood != "comedy" || len(items) != 2 {
 		t.Fatalf("parse failed: mood=%q items=%+v err=%v", mood, items, err)
 	}
@@ -105,11 +106,11 @@ func TestDirectorReplyParsingAndMoodDefaults(t *testing.T) {
 	if d == nil || d.Enter != "bounce" || d.Accent != "shake" || d.Scale != 170 || d.Rotate != 12 || d.Color != "#FFE066" || d.PerChar != "rainbow" {
 		t.Fatalf("directive must be clamped: %+v", d)
 	}
-	if notes[1].Dir == nil || notes[1].Dir.Enter != "pop" {
-		t.Fatalf("listed cue without fx should use the mood default: %+v", notes[1])
+	if notes[1].Dir != nil || notes[1].Tone != "whisper" || notes[1].Mood != "comedy" {
+		t.Fatalf("listed cue without fx keeps its tone and carries the mood: %+v", notes[1])
 	}
-	if notes[2].Index != 2 || notes[2].Dir == nil || notes[2].Dir.Enter != "pop" {
-		t.Fatalf("unlisted cue should get the mood default: %+v", notes[2])
+	if notes[2].Index != 2 || notes[2].Dir != nil || notes[2].Mood != "comedy" {
+		t.Fatalf("unlisted cue should only carry the mood (calm fade): %+v", notes[2])
 	}
 
 	// Cinematic director strips loud effects even if the model asks for them.
@@ -127,7 +128,7 @@ func TestRawReplyParsingValidatesTags(t *testing.T) {
 	// The model forgot to escape backslashes (\f and \t would be JSON escapes): must still parse.
 	reply := `{"cues":[{"i":1,"tone":"shout","tags":"\fad(80,80)\t(0,150,\fscx140\fscy140)\t(150,300,\fscx100\fscy100)"},` +
 		`{"i":2,"tags":"\\p1 m 0 0 l 100 100"}]}`
-	_, items, err := parseFxReply(reply, true)
+	_, items, _, err := parseFxReply(reply, true)
 	if err != nil || len(items) != 2 {
 		t.Fatalf("raw parse failed: %+v %v", items, err)
 	}
@@ -212,5 +213,65 @@ func TestChatWithKeepsRealErrors(t *testing.T) {
 	_, err := chatWith(context.Background(), AIConfig{BaseURL: srv.URL, Model: "m", APIKey: "k"}, "s", "u", chatOpts{JSON: true})
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("auth errors must surface unchanged, got %v", err)
+	}
+}
+
+func TestParseFxReplyIsLenientPerEntry(t *testing.T) {
+	lines := []fxAILine{
+		{Pri: "欢迎所有朋友", Sec: "Should I stay or should I go", StartMs: 0, EndMs: 3000},
+		{Pri: "我们中大奖了", StartMs: 4000, EndMs: 6000},
+		{Pri: "第三句", StartMs: 7000, EndMs: 9000},
+	}
+	// kw2 as a plain string, i / emphasis / kwScale as strings, bold as "true", one broken entry.
+	reply := `{"mood":"Comedy","cues":[{"i":1,"type":"song","keywords":["欢迎"],"kw2":"Should I stay"},` +
+		`{"i":"2","emphasis":"2","keywords":"中大奖","fx":{"enter":"bounce","kwColor":"#ffe066","kwScale":"150%","bold":"true","glow":1,"exitMs":"200ms","exit":"zoom"}},` +
+		`{"i":3,"keywords":{"oops":1}},"garbage",{"type":"title"}]}`
+	mood, items, skipped, err := parseFxReply(reply, false)
+	if err != nil || mood != "comedy" {
+		t.Fatalf("mood=%q err=%v", mood, err)
+	}
+	if len(items) != 3 || skipped != 2 {
+		t.Fatalf("items=%d skipped=%d: %+v", len(items), skipped, items)
+	}
+	notes := sanitizeBatchNotes(items, lines, fxTestCfg(subtitle.FxAIDirector, subtitle.FxStyleVariety), mood)
+	if len(notes[0].KeywordsSec) != 1 || notes[0].KeywordsSec[0] != "Should I stay" {
+		t.Fatalf("string kw2 should be accepted: %+v", notes[0])
+	}
+	d := notes[1].Dir
+	if notes[1].Emphasis != 2 || len(notes[1].Keywords) != 1 || d == nil || d.KwColor != "#FFE066" || d.KwScale != 150 || !d.Bold || !d.Glow || d.Exit != "zoom" || d.ExitMs != 200 {
+		t.Fatalf("lenient fx decoding failed: %+v / %+v", notes[1], d)
+	}
+	if notes[2].Index != 2 || len(notes[2].Keywords) != 0 {
+		t.Fatalf("bad keyword type should only drop that field: %+v", notes[2])
+	}
+}
+
+func TestFxOverviewRenderAndBatchKey(t *testing.T) {
+	o, err := parseFxOverview("```json\n{\"genre\":\"科幻惊悚\",\"tone\":\"压抑中带温情\",\"scenes\":[{\"from\":\"00:00\",\"to\":\"03:50\",\"mood\":\"Suspense\",\"summary\":\"威尔被困\"},{\"from\":\"03:50\",\"to\":\"10:00\",\"mood\":\"weird\",\"summary\":\"早餐闹剧\"}],\"direction\":\"前段冷色克制\"}\n```")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := o.render()
+	for _, want := range []string{"剧集概览", "科幻惊悚", "00:00–03:50 suspense：威尔被困", "03:50–10:00 ?：早餐闹剧", "特效方向：前段冷色克制"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("overview missing %q:\n%s", want, text)
+		}
+	}
+	if _, err := parseFxOverview(`{"genre":""}`); err == nil {
+		t.Fatal("empty overview must be rejected")
+	}
+	cfg := fxTestCfg(subtitle.FxAIDirector, subtitle.FxStyleAuto)
+	if fxBatchKey(cfg, "m", text+"body") == fxBatchKey(cfg, "m", "body") {
+		t.Fatal("batch cache key must depend on the overview")
+	}
+	if fxNeedsOverview([][2]int{{0, 40}}) || !fxNeedsOverview([][2]int{{0, 40}, {40, 80}}) {
+		t.Fatal("overview only for multi-batch episodes")
+	}
+	long := make([]fxAILine, 3000)
+	for i := range long {
+		long[i] = fxAILine{Pri: strings.Repeat("台词", 30), StartMs: int64(i) * 1000}
+	}
+	if n := utf8.RuneCountInString(fxOverviewInput(long)); n > fxOverviewMaxInput+2000 {
+		t.Fatalf("overview input not bounded: %d runes", n)
 	}
 }

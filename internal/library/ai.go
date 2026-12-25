@@ -283,13 +283,6 @@ func targetName(lang string) string {
 	return "English"
 }
 
-const translateSystem = `你是资深影视字幕译者。把用户提供的编号字幕逐条翻译成%s。
-要求：
-1. 口语化、简洁，符合字幕阅读习惯，不要添加解释；
-2. 人名、地名、组织名等必须遵循术语表；
-3. 编号一一对应，不得合并、拆分或遗漏，原文为空就输出空字符串；
-4. 只输出一个 JSON 对象，键为编号字符串、值为译文，例如 {"1":"……","2":"……"}，不要输出任何其他内容。`
-
 var jsonObjRe = regexp.MustCompile(`(?s)\{.*\}`)
 var jsonArrRe = regexp.MustCompile(`(?s)\[.*\]`)
 
@@ -375,7 +368,7 @@ func (t *translator) translate(ctx context.Context, lines []string, progress fun
 
 func (t *translator) batch(ctx context.Context, before, lines []string, gloss string) ([]string, error) {
 	h := sha1.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s", t.cfg.Model, t.to, gloss, strings.Join(before, "\n"), strings.Join(lines, "\n"))
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s", t.cfg.Model+t.cfg.promptTag(PromptTranslate), t.to, gloss, strings.Join(before, "\n"), strings.Join(lines, "\n"))
 	key := hex.EncodeToString(h.Sum(nil))
 	var cached string
 	if err := t.lib.db.QueryRow("SELECT value FROM ai_cache WHERE key=?", key).Scan(&cached); err == nil {
@@ -400,7 +393,7 @@ func (t *translator) batch(ctx context.Context, before, lines []string, gloss st
 	for i, s := range lines {
 		user.WriteString(strconv.Itoa(i+1) + ". " + s + "\n")
 	}
-	system := fmt.Sprintf(translateSystem, targetName(t.to))
+	system := t.cfg.systemPrompt(PromptTranslate, targetName(t.to))
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
@@ -447,9 +440,6 @@ func (t *translator) batch(ctx context.Context, before, lines []string, gloss st
 	return nil, lastErr
 }
 
-const glossarySystem = `你是影视字幕术语整理助手。从给出的字幕中找出需要统一译法的专有名词（人名、地名、组织、特殊名词），最多 40 个。
-只输出 JSON 数组，例如 [{"src":"Hopper","dst":"霍珀"}]。src 为原文写法，dst 为%s译名。不要输出其他内容。`
-
 func autoGlossary(ctx context.Context, cfg AIConfig, lines []string, to string) ([][2]string, error) {
 	var b strings.Builder
 	for _, s := range lines {
@@ -458,7 +448,7 @@ func autoGlossary(ctx context.Context, cfg AIConfig, lines []string, to string) 
 		}
 		b.WriteString(s + "\n")
 	}
-	reply, err := chat(ctx, cfg, fmt.Sprintf(glossarySystem, targetName(to)), b.String())
+	reply, err := chat(ctx, cfg, cfg.systemPrompt(PromptGlossary, targetName(to)), b.String())
 	if err != nil {
 		return nil, err
 	}

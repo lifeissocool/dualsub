@@ -238,6 +238,7 @@ button.danger { color: var(--danger); }
 .lb-fx-acc.acc-shake { animation: lbFxShake 300ms ease-in-out both; }
 .lb-fx-acc.acc-pulse { animation: lbFxPulse 300ms ease-in-out both; }
 .lb-fx-acc.acc-flash { animation: lbFxFlash 300ms ease-in-out both; }
+.lb-fx-acc.acc-jelly { animation: lbFxJelly 300ms ease-in-out both; }
 .lb-fx-stage-tag { position: absolute; top: 8px; right: 10px; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.12); color: rgba(255,255,255,0.8); }
 @keyframes lbFxDrop { from { opacity: 0; transform: translateY(-18px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes lbFxSlideL { from { opacity: 0; transform: translateX(60px); } to { opacity: 1; transform: translateX(0); } }
@@ -247,6 +248,7 @@ button.danger { color: var(--danger); }
 @keyframes lbFxSpin { from { opacity: 0; transform: rotate(-16deg) scale(0.8); } to { opacity: 1; transform: rotate(0) scale(1); } }
 @keyframes lbFxShake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } 75% { transform: rotate(-2deg); } }
 @keyframes lbFxPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+@keyframes lbFxJelly { 0%, 100% { transform: scale(1, 1); } 30% { transform: scale(1.16, 0.88); } 60% { transform: scale(0.92, 1.1); } }
 @keyframes lbFxFlash { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(2.2); } }
 .lb-fx-aimodes { display: grid; gap: 6px; margin: 6px 0; }
 .lb-fx-aimode { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; font-size: 13px; }
@@ -277,3 +279,17 @@ button.danger { color: var(--danger); }
 .lb-log-files { max-height: 420px; overflow: auto; }
 .lb-log-fname { font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
 .lb-row-acts { white-space: nowrap; text-align: right; }
+
+.lb-prompt { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
+.lb-prompt-list { display: grid; gap: 4px; }
+.lb-prompt-group { font-size: 12px; color: var(--muted); margin: 8px 0 2px; }
+.lb-prompt-group:first-child { margin-top: 0; }
+.lb-prompt-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; padding: 7px 10px; border-radius: 8px; border: 1px solid transparent; background: transparent; font-size: 13px; }
+.lb-prompt-item.active { border-color: var(--line); background: var(--panel-2, rgba(0,0,0,0.04)); font-weight: 600; }
+.lb-prompt-item .chip { font-size: 11px; padding: 0 6px; }
+.lb-prompt-head { display: flex; align-items: center; gap: 8px; }
+.lb-prompt-head h2 { margin: 0; }
+.lb-prompt-text { min-height: 280px; line-height: 1.6; font-size: 13px; }
+.lb-prompt-fixed summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.lb-prompt-fixed pre { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.04); border: 1px solid var(--line); }
+@media (max-width: 760px) { .lb-prompt { grid-template-columns: 1fr; } }

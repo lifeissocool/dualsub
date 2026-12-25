@@ -118,8 +118,57 @@ func TestRawModeUsesValidatedTagsOnly(t *testing.T) {
 	if !strings.Contains(ass, `{\fad(80,80)\t(0,150,\fscx140\fscy140)\t(150,300,\fscx100\fscy100)}爆炸了`) {
 		t.Fatalf("raw tags should be used verbatim after validation: %s", ass)
 	}
-	if strings.Contains(ass, `\p1`) || !strings.Contains(ass, `{\fad(150,150)}回退`) {
-		t.Fatalf("invalid raw block must fall back to preset: %s", ass)
+	if strings.Contains(ass, `\p1`) || !strings.Contains(ass, `{\fad(150,120)}回退`) {
+		t.Fatalf("invalid raw block must fall back to the calm fade: %s", ass)
+	}
+}
+
+func TestAIPlainCuesGetCalmFade(t *testing.T) {
+	cfg := DefaultFxConfig(DefaultStyle())
+	cfg.UseAI = true
+	cfg.AIMode = FxAIDirector
+	cfg.Enter = FxAnim{Type: "pop", Ms: 180}
+	cfg.Accent = "shake"
+	cues := []Cue{{StartMs: 0, EndMs: 2000, PrimaryText: "早上好"}, {StartMs: 3000, EndMs: 5000, PrimaryText: "悄悄的"}, {StartMs: 6000, EndMs: 8000, PrimaryText: "快跑啊"}}
+	notes := map[int]FxNote{
+		0: {Index: 0, Mood: "sad"},
+		2: {Index: 2, Tone: "shout"},
+	}
+	ass := RenderFx(cues, notes, cfg)
+	if !strings.Contains(ass, `{\fad(380,320)}早上好`) {
+		t.Fatalf("plain cue in a sad batch should get a slow fade: %s", ass)
+	}
+	if !strings.Contains(ass, `{\fad(150,120)}悄悄的`) {
+		t.Fatalf("plain cue without note should get the default calm fade: %s", ass)
+	}
+	if !strings.Contains(ass, `\fscx`) {
+		t.Fatalf("AI-flagged shout should keep the preset pop: %s", ass)
+	}
+	cfg.UseAI = false
+	if ass := RenderFx(cues, nil, cfg); strings.Contains(ass, `{\fad(150,120)}悄悄的`) {
+		t.Fatalf("without AI the preset animation must stay: %s", ass)
+	}
+}
+
+func TestDirectorKeywordColorGlowAndNewExits(t *testing.T) {
+	cfg := DefaultFxConfig(DefaultStyle())
+	cfg.UseAI = true
+	cfg.AIMode = FxAIDirector
+	cfg.AIStyle = FxStyleVariety
+	cues := []Cue{{StartMs: 0, EndMs: 3000, PrimaryText: "我们中大奖了"}, {StartMs: 4000, EndMs: 7000, PrimaryText: "再见了朋友"}}
+	notes := map[int]FxNote{
+		0: {Index: 0, Keywords: []string{"大奖"}, Dir: &FxDirective{Enter: "bounce", EnterMs: 240, Accent: "jelly", KwColor: "#FFE066", KwScale: 150, Glow: true, Exit: "zoom", ExitMs: 200}},
+		1: {Index: 1, Dir: &FxDirective{Enter: "fade", EnterMs: 300, Exit: "blur", ExitMs: 400}},
+	}
+	ass := RenderFx(cues, notes, cfg)
+	for _, want := range []string{`\c&H0066E0FF`, `\fscx150`, `\blur4`, `\fscx116\fscy88`, `\t(2800,3000,\fscx145\fscy145)`, `\t(2600,3000,\blur10)`} {
+		if !strings.Contains(ass, want) {
+			t.Fatalf("missing %q in: %s", want, ass)
+		}
+	}
+	d := NormalizeFxDirective(FxDirective{KwScale: 300, Glow: true, Exit: "zoom", Accent: "jelly"}, FxStyleCinematic)
+	if d.KwScale != 120 || d.Glow || d.Exit != "fade" || d.Accent != "" {
+		t.Fatalf("cinematic must tame loud fields: %+v", d)
 	}
 }
 

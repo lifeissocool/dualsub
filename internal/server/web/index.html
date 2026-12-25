@@ -27,6 +27,7 @@
         <div id="setSubNav" class="nav-sub hidden">
           <button class="nav-sub-btn" data-set="storage">字幕库与目录</button>
           <button class="nav-sub-btn" data-set="ai">AI 配置</button>
+          <button class="nav-sub-btn" data-set="prompts">提示词</button>
           <button class="nav-sub-btn" data-set="style">字幕显示与输出</button>
           <button class="nav-sub-btn" data-set="fx">特效预设</button>
           <button class="nav-sub-btn" data-set="sources">字幕源</button>
@@ -218,6 +219,10 @@
               <button id="aiTestBtn" class="primary">测试连接</button>
               <span id="aiTestStatus" class="muted"></span>
             </div>
+          </section>
+
+          <section class="card lb-form-card lb-span-2" data-set-sec="prompts">
+            <div id="promptEditor"><p class="muted">正在读取…</p></div>
           </section>
 
           <section class="card lb-form-card lb-span-2" data-set-sec="style">

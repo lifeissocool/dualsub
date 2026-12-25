@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -15,8 +17,8 @@ import (
 )
 
 const (
-	fxContextBefore = 3 // preceding cues shown to the model as read-only context
-	fxContextAfter  = 2 // following cues shown to the model as read-only context
+	fxContextBefore = 6 // preceding cues shown to the model as read-only context
+	fxContextAfter  = 3 // following cues shown to the model as read-only context
 )
 
 // fxPromptKey is part of the cache key: bump the version of a mode whenever its prompt or note schema changes.
@@ -24,15 +26,16 @@ func fxPromptKey(cfg subtitle.FxConfig) string {
 	cfg = cfg.Normalize()
 	switch cfg.AIMode {
 	case subtitle.FxAIAssist:
-		return "fx3"
+		return "fx4"
 	case subtitle.FxAIRaw:
-		return "fxr2"
+		return "fxr3"
 	default:
-		return "fxd2:" + cfg.AIStyle
+		return "fxd4:" + cfg.AIStyle
 	}
 }
 
 const fxInputFormat = `输入格式：
+- “剧集概览”（可能没有）是整集的分场景剧情和氛围，帮助你把握这一批在全集中的位置；
 - “上文/下文”只是帮助你理解剧情的语境，不要标注；
 - “待标注字幕”每行形如：编号. [时间 · 时长] 主行 || 副行。副行是另一种语言的对照（可能没有）。`
 
@@ -40,131 +43,115 @@ const fxCommonFields = `通用字段：
 - i：待标注字幕的编号（从 1 开始）。
 - type（只能取其一）：dialogue 普通对白 / song 歌词 / narration 旁白画外音 / thought 内心独白或回忆 / sfx 音效说明 / title 章节名或地点时间字卡。
 - tone（只能取其一）：normal / shout 呼喊怒吼 / excited 兴奋惊喜 / whisper 低语耳语 / sad 悲伤失落。
-- keywords：主行里最值得强调的 1–2 个词，必须是主行原文的精确子串（至少 2 个字符，不能是整句）；kw2：副行里对应的词，必须是副行原文的精确子串。
+- keywords：主行里最值得强调的 1–2 个词（字符串数组），必须是主行原文的精确子串（至少 2 个字符，不能是整句）；kw2：副行里对应的词（字符串数组），必须是副行原文的精确子串。
 - emphasis：0 / 1 / 2（2 只给情绪爆点、关键反转）。
 - 取默认值的字段一律省略（type 为 dialogue、tone 为 normal、emphasis 为 0、关键词为空时都不要写），输出越短越好。`
 
-// fxAnnotateSystem: assist mode. The model only classifies; the program maps the result onto preset effects.
-const fxAnnotateSystem = `你是资深影视字幕特效导演。根据作品语境、台词内容和出现节奏，为每条编号字幕输出结构化标注，程序会把它映射成 ASS 字幕动效（你绝不要输出任何 ASS 标签或样式代码）。
+const fxMoodField = `mood（这一批的整体氛围，只能取其一）：calm / suspense / comedy / action / romance / sad / variety。没有列出的句子会按 mood 做轻量淡入淡出（节奏随 mood 变化）。`
 
-` + fxInputFormat + `
-
-只输出一个 JSON 对象：
-{"cues":[{"i":3,"tone":"shout","keywords":["快跑"],"emphasis":2}]}
-
-` + fxCommonFields + `
+// Assist mode: the model only classifies; the program maps the result onto preset effects.
+const fxAssistDefault = `你是资深影视字幕特效导演。根据作品语境、台词内容和出现节奏，为每条编号字幕输出结构化标注。
 
 标注原则：
-- cues 里只列出有特殊类型、特殊语气或需要强调关键词的条目，完全普通的对白不要列出；若全部普通，输出 {"cues":[]}。
+- 只列出有特殊类型、特殊语气或需要强调关键词的条目；完全普通的对白不要列出，程序会给它们做轻量淡入。
 - 节奏线索：时长很短且连续抢话多为 excited/shout；长停顿后的低声句多为 whisper/sad。
-- 一般一批里有标注的条目占 15%–35%；不确定时宁可省略。
+- 一般一批里有标注的条目占 20%–40%。`
 
-只输出 JSON 对象本身，不要任何解释或代码块标记。`
-
-func fxDirectorStyleGuide(style string) string {
-	switch style {
-	case subtitle.FxStyleCinematic:
-		return `导演风格：克制电影感。只用 fade / rise / blur / typewriter 入场和 fade 出场；不要旋转、彩虹字、抖动、缩放出场；scale 保持 85–115；颜色只做细微区分（例如回忆偏暖、紧张偏冷）。有 fx 的条目占 15%–30%。`
-	case subtitle.FxStyleVariety:
-		return `导演风格：综艺花字。大胆使用 bounce / pop / slide-left / slide-right / zoom-out / spin-in 入场，shake / pulse / flash 强调动作，rainbow 彩虹字，亮色字配撞色粗描边（如黄字粉边、白字蓝边、粉字白边，outline 4–6），轻微倾斜 rotate ±3–8；笑点、惊讶、吐槽、尖叫、高能时刻重点处理，可配合 position:"top" 做弹幕式花字。有 fx 的条目可占 40%–60%，但相邻几句不要重复同一种组合，普通铺垫句保持简洁。`
-	default:
-		return `导演风格：根据作品类型自行判断——剧情 / 悬疑 / 文艺片克制（fade、blur、rise，少量强调），喜剧 / 综艺 / 动画活泼（bounce、pop、shake、彩虹字、花字描边）。有 fx 的条目占 20%–45%。`
-	}
-}
-
-// fxDirectorSystem: director mode. The model chooses per-cue effect parameters from a whitelist; the program
-// validates and clamps every value before rendering, so it can never emit arbitrary ASS.
-func fxDirectorSystem(style string) string {
-	return `你是资深字幕特效导演，先判断这一批字幕的整体氛围（mood），再挑出值得单独设计的句子定制动效。你只能从下面的白名单里挑选参数，程序会校验后渲染成 ASS（绝不要输出 ASS 标签）。
-
-cues 里只列出需要特殊处理的句子（特殊类型或语气、值得强调的关键词、需要定制动效）；普通句子不要列出，程序会按 mood 自动套用默认动效。fx 里只写和默认不同的字段。
+const fxAssistFixed = `程序会把你的标注映射成 ASS 字幕动效，你绝不要输出任何 ASS 标签或样式代码。
 
 ` + fxInputFormat + `
 
 只输出一个 JSON 对象：
-{"mood":"comedy","cues":[{"i":1,"type":"dialogue","tone":"excited","keywords":["冲啊"],"kw2":["Charge"],"emphasis":2,
-  "fx":{"enter":"bounce","enterMs":240,"exit":"shrink","exitMs":140,"accent":"shake","scale":125,"color":"#FFE066","outlineColor":"#FF3D7F","outline":5,"rotate":-4,"bold":true}}]}
+{"mood":"suspense","cues":[{"i":3,"tone":"shout","keywords":["快跑"],"emphasis":2}]}
 
-mood（这一批的整体氛围，只能取其一）：calm / suspense / comedy / action / romance / sad / variety。没有 fx 的句子会按 mood 使用默认动效。
+` + fxMoodField + `
 
 ` + fxCommonFields + `
 
-fx 白名单（字段都可省略，省略即沿用默认）：
+cues 里没列出的句子按普通对白处理。只输出 JSON 对象本身，不要任何解释或代码块标记。`
+
+// Director mode: the model chooses per-cue effect parameters from a whitelist; the program validates and
+// clamps every value before rendering, so it can never emit arbitrary ASS.
+const fxDirectorDefault = `你是这一集的字幕特效导演，拥有充分的创作自由。目标：让字幕像用心制作的综艺 / MV 花字一样随剧情呼吸——该静的地方静，该炸的地方炸，而且每个特效都要和这句台词的含义、情绪或节奏有关。
+
+先结合剧集概览判断这一批的 mood，再挑出值得设计的句子；普通铺垫句放心省略，把创意集中在重点句上。
+
+创作方法：
+- 按语义选动作：坠落、打击 → drop 或 zoom-out 加 shake；惊喜、爆笑 → bounce、jelly、rainbow；紧张、低语 → blur、scale 85–92、冷色；悲伤 → 慢 fade、blur 退场；反转、揭秘 → pop 加 flash；名场面 → zoom-out 加 glow 加大号关键词。
+- 关键词是花字的灵魂：挑最有画面感的词，用 kwColor 撞色、kwScale 放大。
+- 颜色要有含义：暖色温情或喜感，冷色紧张或诡异，红色危险或愤怒；描边色和字色撞色更醒目。
+- 节奏：连续快速对话用短动画（enterMs ≤ 160）；停顿后的重要句可以更长、更华丽；相邻句子不要重复同一套组合。
+- 地点时间字卡、章节名用 title 类型并配独特入场。`
+
+const fxDirectorFixed = `你只能使用下面白名单里的参数，程序会校验后渲染成 ASS（绝不要输出 ASS 标签）。cues 只列出你要设计的句子；没列出的句子程序统一做轻量淡入淡出。
+
+` + fxInputFormat + `
+
+只输出一个 JSON 对象：
+{"mood":"comedy","cues":[{"i":1,"tone":"excited","keywords":["中大奖"],"kw2":["jackpot"],"emphasis":2,
+  "fx":{"enter":"bounce","enterMs":260,"accent":"jelly","kwColor":"#FFE066","kwScale":145,"outlineColor":"#FF3D7F","outline":5,"glow":true,"rotate":-4,"exit":"zoom","exitMs":180}},
+ {"i":4,"type":"thought","fx":{"enter":"blur","enterMs":420,"color":"#BFD7FF","scale":90,"exit":"blur","exitMs":360}}]}
+
+` + fxMoodField + `
+
+` + fxCommonFields + `
+
+fx 白名单（字段都可省略，省略即用默认；鼓励自由组合）：
 - enter：none / fade 淡入 / rise 上浮 / drop 从上落下 / slide-left 从右滑入 / slide-right 从左滑入 / pop 弹出 / bounce 弹跳 / zoom-out 由大缩小落定 / spin-in 旋转进入 / blur 虚化变清晰 / typewriter 逐字打出；enterMs 80–1200。
-- exit：none / fade 淡出 / shrink 缩小消失；exitMs 80–1000。
-- accent（入场后的强调动作）：shake 抖动 / pulse 放大回弹 / flash 闪白。
+- exit：none / fade 淡出 / shrink 缩小消失 / zoom 放大消散 / blur 虚化消失；exitMs 80–1000。
+- accent（入场后的强调动作）：shake 抖动 / pulse 放大回弹 / flash 闪白 / jelly 果冻弹跳。
 - scale：整行缩放百分比 70–170。
-- color：主行文字颜色 #RRGGBB；outlineColor：描边颜色 #RRGGBB；outline：描边粗细 0–8。
+- color：主行文字颜色 #RRGGBB；outlineColor：描边颜色 #RRGGBB；outline：描边粗细 0–8；glow：true 霓虹发光（描边柔化成光晕，配 outlineColor 效果最好）。
+- kwColor：这句关键词的颜色 #RRGGBB；kwScale：关键词放大百分比 100–160（需要同时给 keywords）。
 - position：bottom / top / center（仅特殊时刻使用）。
 - rotate：倾斜角度 -12 到 12。
 - perChar：none / karaoke 逐字填色（适合歌词）/ rainbow 彩虹字。
 - bold：true 加粗。
 
-` + fxDirectorStyleGuide(style) + `
-
-原则：动效服务于情绪和节奏；短句（<1 秒）用短动画（enterMs ≤ 160）；不确定时省略该条。
 只输出 JSON 对象本身，不要任何解释或代码块标记。`
-}
 
-// fxRawSystem: experimental mode. The model writes one ASS override block per cue; the program parses it,
+// Raw mode (experimental): the model writes one ASS override block per cue; the program parses it,
 // keeps only whitelisted tags, clamps numbers / times and rejects anything else.
-const fxRawSystem = `你是 ASS 字幕特效师（实验模式）。为值得做特效的字幕，直接写一段 ASS 行首覆盖标签。
+const fxRawDefault = `你是 ASS 字幕特效师（实验模式），拥有充分的创作自由：为值得做特效的字幕直接写一段 ASS 行首覆盖标签，让特效贴合台词的含义、情绪和节奏。
+
+创作方法：按语义组合位移（\move）、旋转（\frz \frx \fry）、缩放回弹、颜色渐变、模糊发光（\blur 配 \3c）；相邻句子不要重复同一套；参考剧集概览决定每段的力度。一般 30%–60% 的句子值得写 tags。`
+
+const fxRawFixed = `没列出的句子程序统一做轻量淡入淡出。
 
 ` + fxInputFormat + `
 
 画布：PlayResX 1920，PlayResY 1080；默认对齐为底部居中（\an2，基线约 y=1032，x=960）。所有时间都是相对该句开始的毫秒，不能超过该句时长。
 
 只输出一个 JSON 对象：
-{"cues":[{"i":1,"type":"dialogue","tone":"shout","keywords":["快跑"],"kw2":[],"emphasis":2,
+{"mood":"action","cues":[{"i":1,"tone":"shout","keywords":["快跑"],"emphasis":2,
   "tags":"\\fad(80,120)\\fscx60\\fscy60\\t(0,160,\\fscx125\\fscy125)\\t(160,280,\\fscx100\\fscy100)\\3c&H3D7FFF&\\bord5"}]}
 
-tags 规则（违反任何一条，整段会被丢弃并回退到普通预设）：
+tags 规则（违反任何一条，整段会被丢弃并回退到轻量淡入）：
 - 只写一个标签块的内容，不要花括号，不要写字幕文字；JSON 里反斜杠必须写成 \\。
 - 允许的标签：\fad(a,b) \move(x1,y1,x2,y2[,t1,t2]) \pos(x,y) \an1–9 \b0/1 \i0/1 \fscx \fscy \frz \frx \fry \blur \be \bord \shad \fs \fsp \c \1c \2c \3c \4c（颜色写 &HBBGGRR&）\alpha \1a \2a \3a \4a（写 &HXX&）\t([t1,t2,][加速度,]标签)。
 - \t 里只能放 \fscx \fscy \frz \frx \fry \blur \be \bord \shad \fs \fsp 和颜色 / 透明度标签，不能嵌套 \t、不能放 \move。
 - 禁止 \p 绘图、\clip、\org、\k 等其他标签；每段最多 30 个标签、最多 8 个 \t。
 - 动画要在该句时长内完成，短句用短动画。
 
+` + fxMoodField + `
+
 ` + fxCommonFields + `
 
-只给真正值得的句子写 tags（一般 20%–40%）；既没有 tags 也没有特殊标注的句子不要列出。只输出 JSON 对象本身，不要任何解释或代码块标记。`
+只输出 JSON 对象本身，不要任何解释或代码块标记。`
 
-func fxSystemPrompt(cfg subtitle.FxConfig) string {
+func fxSystemPrompt(ai AIConfig, cfg subtitle.FxConfig) string {
 	cfg = cfg.Normalize()
 	switch cfg.AIMode {
 	case subtitle.FxAIAssist:
-		return fxAnnotateSystem
+		return ai.systemPrompt(PromptFxAssist, "")
 	case subtitle.FxAIRaw:
-		return fxRawSystem
+		return ai.systemPrompt(PromptFxRaw, "")
 	default:
-		return fxDirectorSystem(cfg.AIStyle)
+		return ai.systemPrompt(PromptFxDirector, "", ai.promptText(fxStylePromptID(cfg.AIStyle)))
 	}
 }
 
-// moodDirective is the default effect for cues the director left unannotated in a batch with the given mood.
-func moodDirective(mood, style string) *subtitle.FxDirective {
-	var d subtitle.FxDirective
-	switch mood {
-	case "calm":
-		d = subtitle.FxDirective{Enter: "fade", EnterMs: 200, Exit: "fade", ExitMs: 200}
-	case "suspense":
-		d = subtitle.FxDirective{Enter: "blur", EnterMs: 320, Exit: "fade", ExitMs: 260}
-	case "comedy":
-		d = subtitle.FxDirective{Enter: "pop", EnterMs: 180, Exit: "fade", ExitMs: 120}
-	case "action":
-		d = subtitle.FxDirective{Enter: "rise", EnterMs: 150, Exit: "fade", ExitMs: 100}
-	case "romance":
-		d = subtitle.FxDirective{Enter: "fade", EnterMs: 380, Exit: "fade", ExitMs: 320}
-	case "sad":
-		d = subtitle.FxDirective{Enter: "fade", EnterMs: 420, Exit: "fade", ExitMs: 380, Scale: 96}
-	case "variety":
-		d = subtitle.FxDirective{Enter: "bounce", EnterMs: 220, Exit: "shrink", ExitMs: 130}
-	default:
-		return nil
-	}
-	d = subtitle.NormalizeFxDirective(d, style)
-	return &d
-}
+var fxMoods = map[string]bool{"calm": true, "suspense": true, "comedy": true, "action": true, "romance": true, "sad": true, "variety": true}
 
 // fxAILine is one cue as seen by the annotation model.
 type fxAILine struct {
@@ -227,7 +214,7 @@ func fxBatchBody(lines []fxAILine, s, e int) string {
 	if ctxFrom < s {
 		b.WriteString("上文（仅供理解语境，不要标注）：\n")
 		for i := ctxFrom; i < s; i++ {
-			fmt.Fprintf(&b, "- %s\n", lines[i].Pri)
+			fmt.Fprintf(&b, "- [%s] %s\n", fxClock(lines[i].StartMs), lines[i].Pri)
 		}
 		b.WriteString("\n")
 	}
@@ -251,7 +238,7 @@ func fxBatchBody(lines []fxAILine, s, e int) string {
 	if e < ctxTo {
 		b.WriteString("\n下文（仅供理解语境，不要标注）：\n")
 		for i := e; i < ctxTo; i++ {
-			fmt.Fprintf(&b, "- %s\n", lines[i].Pri)
+			fmt.Fprintf(&b, "- [%s] %s\n", fxClock(lines[i].StartMs), lines[i].Pri)
 		}
 	}
 	return b.String()
@@ -274,22 +261,29 @@ func (l *Library) fxCachedBatch(key string) ([]subtitle.FxNote, bool) {
 	return notes, true
 }
 
-func (l *Library) countFxBatches(cues []subtitle.Cue, cfg subtitle.FxConfig, model string, batchSize int) (total, uncached int) {
+func (l *Library) countFxBatches(cues []subtitle.Cue, cfg subtitle.FxConfig, ai AIConfig, batchSize int) (total, uncached int) {
 	lines := fxAILines(cues)
-	for _, r := range fxBatchRanges(len(lines), batchSize) {
+	ranges := fxBatchRanges(len(lines), batchSize)
+	overview, ok := l.cachedFxOverview(ai, lines)
+	if fxNeedsOverview(ranges) && !ok {
 		total++
-		if _, ok := l.fxCachedBatch(fxBatchKey(cfg, model, fxBatchBody(lines, r[0], r[1]))); !ok {
+		uncached++
+	}
+	for _, r := range ranges {
+		total++
+		if _, ok := l.fxCachedBatch(fxBatchKey(cfg, ai.fxCacheModel(cfg), overview+fxBatchBody(lines, r[0], r[1]))); !ok {
 			uncached++
 		}
 	}
 	return total, uncached
 }
 
-func (l *Library) cachedFxNotesForCues(cues []subtitle.Cue, cfg subtitle.FxConfig, model string, batchSize int) map[int]subtitle.FxNote {
+func (l *Library) cachedFxNotesForCues(cues []subtitle.Cue, cfg subtitle.FxConfig, ai AIConfig, batchSize int) map[int]subtitle.FxNote {
 	lines := fxAILines(cues)
 	out := map[int]subtitle.FxNote{}
+	overview, _ := l.cachedFxOverview(ai, lines)
 	for _, r := range fxBatchRanges(len(lines), batchSize) {
-		notes, ok := l.fxCachedBatch(fxBatchKey(cfg, model, fxBatchBody(lines, r[0], r[1])))
+		notes, ok := l.fxCachedBatch(fxBatchKey(cfg, ai.fxCacheModel(cfg), overview+fxBatchBody(lines, r[0], r[1])))
 		if !ok {
 			continue
 		}
@@ -337,16 +331,147 @@ func cleanFxKeywords(cands []string, text string) []string {
 	return out
 }
 
-// fxAIItem is one raw cue entry from the model, before validation.
+// fxAIItem is one raw cue entry from the model, before validation. Field types are lenient because models
+// mix strings, numbers and arrays; every value is still validated by sanitizeBatchNotes.
 type fxAIItem struct {
-	I        int                   `json:"i"`
-	Type     string                `json:"type"`
-	Tone     string                `json:"tone"`
-	Keywords []string              `json:"keywords"`
-	KW2      []string              `json:"kw2"`
-	Emphasis int                   `json:"emphasis"`
-	Fx       *subtitle.FxDirective `json:"fx"`
-	Tags     string                `json:"tags"`
+	I        flexInt        `json:"i"`
+	Type     flexStr        `json:"type"`
+	Tone     flexStr        `json:"tone"`
+	Keywords flexStrings    `json:"keywords"`
+	KW2      flexStrings    `json:"kw2"`
+	Emphasis flexInt        `json:"emphasis"`
+	Fx       *fxAIDirective `json:"fx"`
+	Tags     flexStr        `json:"tags"`
+}
+
+type fxAIDirective struct {
+	Enter        flexStr   `json:"enter"`
+	EnterMs      flexInt   `json:"enterMs"`
+	Exit         flexStr   `json:"exit"`
+	ExitMs       flexInt   `json:"exitMs"`
+	Accent       flexStr   `json:"accent"`
+	Scale        flexInt   `json:"scale"`
+	Color        flexStr   `json:"color"`
+	OutlineColor flexStr   `json:"outlineColor"`
+	Outline      flexFloat `json:"outline"`
+	Position     flexStr   `json:"position"`
+	Rotate       flexInt   `json:"rotate"`
+	PerChar      flexStr   `json:"perChar"`
+	Bold         flexBool  `json:"bold"`
+	KwColor      flexStr   `json:"kwColor"`
+	KwScale      flexInt   `json:"kwScale"`
+	Glow         flexBool  `json:"glow"`
+}
+
+func (d fxAIDirective) directive() subtitle.FxDirective {
+	return subtitle.FxDirective{
+		Enter: string(d.Enter), EnterMs: int(d.EnterMs), Exit: string(d.Exit), ExitMs: int(d.ExitMs),
+		Accent: string(d.Accent), Scale: int(d.Scale), Color: string(d.Color), OutlineColor: string(d.OutlineColor),
+		Outline: float64(d.Outline), Position: string(d.Position), Rotate: int(d.Rotate), PerChar: string(d.PerChar),
+		Bold: bool(d.Bold), KwColor: string(d.KwColor), KwScale: int(d.KwScale), Glow: bool(d.Glow),
+	}
+}
+
+type flexStr string
+
+func (f *flexStr) UnmarshalJSON(b []byte) error {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case string:
+		*f = flexStr(x)
+	case float64:
+		*f = flexStr(strconv.FormatFloat(x, 'f', -1, 64))
+	case bool:
+		*f = flexStr(strconv.FormatBool(x))
+	case []any:
+		if len(x) > 0 {
+			if s, ok := x[0].(string); ok {
+				*f = flexStr(s)
+			}
+		}
+	}
+	return nil
+}
+
+type flexStrings []string
+
+func (f *flexStrings) UnmarshalJSON(b []byte) error {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case string:
+		for _, p := range strings.FieldsFunc(x, func(r rune) bool { return r == ',' || r == '，' || r == '、' || r == ';' || r == '；' }) {
+			if p = strings.TrimSpace(p); p != "" {
+				*f = append(*f, p)
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if s, ok := e.(string); ok {
+				*f = append(*f, s)
+			}
+		}
+	}
+	return nil
+}
+
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(b []byte) error {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case float64:
+		*f = flexFloat(x)
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(x), "%msMSpx")), 64); err == nil {
+			*f = flexFloat(n)
+		}
+	case bool:
+		if x {
+			*f = 1
+		}
+	}
+	return nil
+}
+
+type flexInt int
+
+func (f *flexInt) UnmarshalJSON(b []byte) error {
+	var v flexFloat
+	if err := v.UnmarshalJSON(b); err != nil {
+		return err
+	}
+	*f = flexInt(math.Round(float64(v)))
+	return nil
+}
+
+type flexBool bool
+
+func (f *flexBool) UnmarshalJSON(b []byte) error {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return nil
+	}
+	switch x := v.(type) {
+	case bool:
+		*f = flexBool(x)
+	case float64:
+		*f = x != 0
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes", "y", "是":
+			*f = true
+		}
+	}
+	return nil
 }
 
 // fixASSBackslashes doubles lone backslashes before letters/digits inside the reply so ASS tags such as \fad or
@@ -373,8 +498,9 @@ func fixASSBackslashes(s string) string {
 	return b.String()
 }
 
-// parseFxReply accepts either {"mood":..,"cues":[..]} or a bare array.
-func parseFxReply(reply string, raw bool) (string, []fxAIItem, error) {
+// parseFxReply accepts either {"mood":..,"cues":[..]} or a bare array. Cue entries are decoded one by one so a
+// single malformed entry is skipped (counted in skipped) instead of discarding the whole batch.
+func parseFxReply(reply string, raw bool) (mood string, items []fxAIItem, skipped int, err error) {
 	if raw {
 		reply = fixASSBackslashes(reply)
 	}
@@ -382,25 +508,42 @@ func parseFxReply(reply string, raw bool) (string, []fxAIItem, error) {
 	if objStart, objEnd := strings.Index(trim, "{"), strings.LastIndex(trim, "}"); objStart >= 0 && objEnd > objStart &&
 		(strings.Index(trim, "[") < 0 || objStart < strings.Index(trim, "[")) {
 		var obj struct {
-			Mood string     `json:"mood"`
-			Cues []fxAIItem `json:"cues"`
+			Mood flexStr           `json:"mood"`
+			Cues []json.RawMessage `json:"cues"`
 		}
 		if err := json.Unmarshal([]byte(trim[objStart:objEnd+1]), &obj); err == nil {
-			if obj.Cues == nil {
-				obj.Cues = []fxAIItem{}
+			items, skipped := decodeFxItems(obj.Cues)
+			mood := strings.ToLower(strings.TrimSpace(string(obj.Mood)))
+			if !fxMoods[mood] {
+				mood = ""
 			}
-			return strings.ToLower(strings.TrimSpace(obj.Mood)), obj.Cues, nil
+			return mood, items, skipped, nil
 		}
 	}
 	match := jsonArrRe.FindString(trim)
 	if match == "" {
-		return "", nil, fmt.Errorf("AI 未返回 JSON")
+		return "", nil, 0, fmt.Errorf("AI 未返回 JSON")
 	}
-	var items []fxAIItem
-	if err := json.Unmarshal([]byte(match), &items); err != nil {
-		return "", nil, err
+	var raws []json.RawMessage
+	if err := json.Unmarshal([]byte(match), &raws); err != nil {
+		return "", nil, 0, err
 	}
-	return "", items, nil
+	items, skipped = decodeFxItems(raws)
+	return "", items, skipped, nil
+}
+
+func decodeFxItems(raws []json.RawMessage) ([]fxAIItem, int) {
+	items := make([]fxAIItem, 0, len(raws))
+	skipped := 0
+	for _, r := range raws {
+		var it fxAIItem
+		if err := json.Unmarshal(r, &it); err != nil || it.I <= 0 {
+			skipped++
+			continue
+		}
+		items = append(items, it)
+	}
+	return items, skipped
 }
 
 // sanitizeBatchNotes turns raw model output (1-based "i") into safe 0-based notes. Every field is checked against
@@ -409,21 +552,19 @@ func sanitizeBatchNotes(items []fxAIItem, lines []fxAILine, cfg subtitle.FxConfi
 	cfg = cfg.Normalize()
 	clean := []subtitle.FxNote{}
 	seen := map[int]bool{}
-	moodDir := (*subtitle.FxDirective)(nil)
-	if cfg.AIMode == subtitle.FxAIDirector {
-		moodDir = moodDirective(mood, cfg.AIStyle)
-	}
 	for _, it := range items {
-		idx := it.I - 1
+		idx := int(it.I) - 1
 		if idx < 0 || idx >= len(lines) || seen[idx] {
 			continue
 		}
 		seen[idx] = true
+		it.Type = flexStr(strings.ToLower(strings.TrimSpace(string(it.Type))))
 		switch it.Type {
 		case "dialogue", "song", "narration", "thought", "sfx", "title":
 		default:
 			it.Type = "dialogue"
 		}
+		it.Tone = flexStr(strings.ToLower(strings.TrimSpace(string(it.Tone))))
 		switch it.Tone {
 		case "normal", "shout", "whisper", "excited", "sad":
 		default:
@@ -437,24 +578,24 @@ func sanitizeBatchNotes(items []fxAIItem, lines []fxAILine, cfg subtitle.FxConfi
 		}
 		n := subtitle.FxNote{
 			Index:       idx,
-			Type:        it.Type,
-			Tone:        it.Tone,
+			Type:        string(it.Type),
+			Tone:        string(it.Tone),
 			Keywords:    cleanFxKeywords(it.Keywords, lines[idx].Pri),
 			KeywordsSec: cleanFxKeywords(it.KW2, lines[idx].Sec),
-			Emphasis:    it.Emphasis,
+			Emphasis:    int(it.Emphasis),
+			Mood:        mood,
 		}
 		switch cfg.AIMode {
 		case subtitle.FxAIDirector:
 			if it.Fx != nil {
-				d := subtitle.NormalizeFxDirective(*it.Fx, cfg.AIStyle)
-				n.Dir = &d
-			} else {
-				n.Dir = moodDir
+				if d := subtitle.NormalizeFxDirective(it.Fx.directive(), cfg.AIStyle); d != (subtitle.FxDirective{}) {
+					n.Dir = &d
+				}
 			}
 		case subtitle.FxAIRaw:
-			if strings.TrimSpace(it.Tags) != "" {
+			if strings.TrimSpace(string(it.Tags)) != "" {
 				dur := lines[idx].EndMs - lines[idx].StartMs
-				if tags, err := subtitle.SanitizeASSOverride(it.Tags, dur); err == nil {
+				if tags, err := subtitle.SanitizeASSOverride(string(it.Tags), dur); err == nil {
 					n.Raw = tags
 				} else {
 					n.RawErr = err.Error()
@@ -463,19 +604,19 @@ func sanitizeBatchNotes(items []fxAIItem, lines []fxAILine, cfg subtitle.FxConfi
 		}
 		clean = append(clean, n)
 	}
-	if moodDir != nil {
+	if mood != "" {
 		for idx := range lines {
 			if !seen[idx] {
-				clean = append(clean, subtitle.FxNote{Index: idx, Dir: moodDir})
+				clean = append(clean, subtitle.FxNote{Index: idx, Mood: mood})
 			}
 		}
 	}
 	return clean
 }
 
-func (l *Library) annotateFxBatch(ctx context.Context, aiCfg AIConfig, fxCfg subtitle.FxConfig, workTitle string, lines []fxAILine, s, e int) ([]subtitle.FxNote, error) {
+func (l *Library) annotateFxBatch(ctx context.Context, aiCfg AIConfig, fxCfg subtitle.FxConfig, workTitle, overview string, lines []fxAILine, s, e int) ([]subtitle.FxNote, error) {
 	body := fxBatchBody(lines, s, e)
-	key := fxBatchKey(fxCfg, aiCfg.Model, body)
+	key := fxBatchKey(fxCfg, aiCfg.fxCacheModel(fxCfg), overview+body)
 	if notes, ok := l.fxCachedBatch(key); ok {
 		job.Logf(ctx, job.LogDebug, "特效批次 %d–%d 命中缓存", s+1, e)
 		return notes, nil
@@ -484,24 +625,28 @@ func (l *Library) annotateFxBatch(ctx context.Context, aiCfg AIConfig, fxCfg sub
 	if workTitle != "" {
 		fmt.Fprintf(&user, "作品：%s\n\n", workTitle)
 	}
+	user.WriteString(overview)
 	user.WriteString(body)
 	raw := fxCfg.Normalize().AIMode == subtitle.FxAIRaw
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		reply, err := chatWith(ctx, aiCfg, fxSystemPrompt(fxCfg), user.String(), chatOpts{JSON: true, MaxTokens: fxMaxTokens(e - s)})
+		reply, err := chatWith(ctx, aiCfg, fxSystemPrompt(aiCfg, fxCfg), user.String(), chatOpts{JSON: true, MaxTokens: fxMaxTokens(e - s)})
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		mood, items, err := parseFxReply(reply, raw)
+		mood, items, skipped, err := parseFxReply(reply, raw)
 		if err != nil {
 			lastErr = err
 			job.Logf(ctx, job.LogWarn, "特效批次 %d–%d 第 %d 次解析失败：%v。回复开头：%s", s+1, e, attempt+1, err, logSnippet(reply))
 			continue
 		}
+		if skipped > 0 {
+			job.Logf(ctx, job.LogWarn, "特效批次 %d–%d 有 %d 条格式不对，已单独跳过。回复开头：%s", s+1, e, skipped, logSnippet(reply))
+		}
 		clean := sanitizeBatchNotes(items, lines[s:e], fxCfg, mood)
-		job.Logf(ctx, job.LogDebug, "特效批次 %d–%d：氛围 %s，AI 列出 %d/%d 句", s+1, e, firstNonEmptyStr(mood, "未给出"), len(items), e-s)
+		job.Logf(ctx, job.LogDebug, "特效批次 %d–%d：氛围 %s，AI 设计 %d/%d 句", s+1, e, firstNonEmptyStr(mood, "未给出"), len(items), e-s)
 		if out, err := json.Marshal(clean); err == nil {
 			_, _ = l.db.Exec("INSERT OR REPLACE INTO ai_cache(key, value, created_at) VALUES(?,?,?)", key, string(out), now())
 		}
@@ -538,6 +683,20 @@ func (l *Library) annotateFxCues(ctx context.Context, w Work, cues []subtitle.Cu
 		return map[int]subtitle.FxNote{}, nil
 	}
 
+	overview := ""
+	if fxNeedsOverview(ranges) {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		overview = l.fxEpisodeOverview(ctx, cfg, w.Title, lines)
+		<-sem
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -559,7 +718,7 @@ func (l *Library) annotateFxCues(ctx context.Context, w Work, cues []subtitle.Cu
 				return
 			}
 			defer func() { <-sem }()
-			notes, err := l.annotateFxBatch(ctx, cfg, fxCfg, w.Title, lines, r[0], r[1])
+			notes, err := l.annotateFxBatch(ctx, cfg, fxCfg, w.Title, overview, lines, r[0], r[1])
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -600,7 +759,7 @@ func fxNoteStats(notes map[int]subtitle.FxNote, cfg subtitle.FxConfig) string {
 		case n.RawErr != "":
 			rawBad++
 		}
-		if n.Dir != nil && (len(n.Keywords) > 0 || n.Type != "" || n.Tone != "") {
+		if n.Dir != nil {
 			directed++
 		}
 		if n.Type != "" || n.Tone != "" {
@@ -615,7 +774,7 @@ func fxNoteStats(notes map[int]subtitle.FxNote, cfg subtitle.FxConfig) string {
 		}
 		return s
 	case subtitle.FxAIDirector:
-		return fmt.Sprintf("AI 导演：%d 句定制动效，其余按场景氛围", directed)
+		return fmt.Sprintf("AI 导演：%d 句定制动效，其余轻量淡入", directed)
 	default:
 		return fmt.Sprintf("AI 标注 %d 句", tagged)
 	}

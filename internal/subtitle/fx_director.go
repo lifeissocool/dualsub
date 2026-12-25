@@ -38,14 +38,17 @@ type FxDirective struct {
 	Rotate       int     `json:"rotate,omitempty"`   // static tilt in degrees
 	PerChar      string  `json:"perChar,omitempty"`  // none / karaoke / rainbow
 	Bold         bool    `json:"bold,omitempty"`
+	KwColor      string  `json:"kwColor,omitempty"` // colour of this cue's keywords
+	KwScale      int     `json:"kwScale,omitempty"` // keyword scale percent
+	Glow         bool    `json:"glow,omitempty"`    // neon glow around the outline
 }
 
 var (
 	fxEnterTypes = map[string]bool{"none": true, "fade": true, "rise": true, "drop": true, "slide-left": true, "slide-right": true,
 		"pop": true, "bounce": true, "zoom-out": true, "spin-in": true, "blur": true, "typewriter": true}
 	fxEnterCinematic = map[string]bool{"none": true, "fade": true, "rise": true, "blur": true, "typewriter": true}
-	fxExitTypes      = map[string]bool{"none": true, "fade": true, "shrink": true}
-	fxAccentTypes    = map[string]bool{"none": true, "shake": true, "pulse": true, "flash": true}
+	fxExitTypes      = map[string]bool{"none": true, "fade": true, "shrink": true, "blur": true, "zoom": true}
+	fxAccentTypes    = map[string]bool{"none": true, "shake": true, "pulse": true, "flash": true, "jelly": true}
 )
 
 func normFxMode(s string) string {
@@ -99,7 +102,7 @@ func NormalizeFxDirective(d FxDirective, style string) FxDirective {
 	if d.Exit != "" && !fxExitTypes[d.Exit] {
 		d.Exit = "fade"
 	}
-	if style == FxStyleCinematic && d.Exit == "shrink" {
+	if style == FxStyleCinematic && (d.Exit == "shrink" || d.Exit == "zoom") {
 		d.Exit = "fade"
 	}
 	if d.Exit != "" && d.Exit != "none" && d.ExitMs <= 0 {
@@ -153,7 +156,39 @@ func NormalizeFxDirective(d FxDirective, style string) FxDirective {
 	if style == FxStyleCinematic && d.PerChar == "rainbow" {
 		d.PerChar = ""
 	}
+	if c, ok := validHexColor(d.KwColor); ok {
+		d.KwColor = c
+	} else {
+		d.KwColor = ""
+	}
+	if d.KwScale != 0 {
+		hi := 160
+		if style == FxStyleCinematic {
+			hi = 120
+		}
+		d.KwScale = clampInt(d.KwScale, 100, hi)
+	}
+	if style == FxStyleCinematic {
+		d.Glow = false
+	}
 	return d
+}
+
+// calmFade is the light default for cues the AI did not single out: a short fade whose length follows the mood.
+func calmFade(mood string) (enterMs, exitMs int64) {
+	switch mood {
+	case "calm":
+		return 200, 180
+	case "suspense":
+		return 260, 220
+	case "romance":
+		return 320, 280
+	case "sad":
+		return 380, 320
+	case "comedy", "action", "variety":
+		return 120, 100
+	}
+	return 150, 120
 }
 
 // ---- experimental raw ASS override validation ----
@@ -503,6 +538,10 @@ type cueFx struct {
 	PerCharSec string
 	Directed   bool
 	RawTags    string
+	KwColor    string
+	KwScale    int
+	Glow       bool
+	Calm       bool // plain cue under AI: light fade only
 }
 
 var rainbowPalette = []string{"#FF5A5A", "#FFB347", "#FFE066", "#5CE07A", "#4FC3FF", "#B57BFF"}
@@ -591,10 +630,25 @@ func computeCueFx(idx int, pri, sec string, dur int64, notes map[int]FxNote, cfg
 			pcPri = d.PerChar
 		}
 	}
+	if directed {
+		d := NormalizeFxDirective(*n.Dir, cfg.AIStyle)
+		fx.KwColor, fx.KwScale, fx.Glow = d.KwColor, d.KwScale, d.Glow
+	}
 	if cfg.UseAI && mode == FxAIRaw && hasNote && n.Raw != "" {
 		if tags, err := SanitizeASSOverride(n.Raw, dur); err == nil {
 			fx.RawTags = tags
 		}
+	}
+	if cfg.UseAI && !directed && fx.RawTags == "" && note.LineType == "dialogue" && note.Tone == "normal" &&
+		note.Emphasis == 0 && len(note.Keywords) == 0 && len(note.KeywordsSec) == 0 {
+		mood := ""
+		if hasNote {
+			mood = n.Mood
+		}
+		in, out := calmFade(mood)
+		fx.Calm = true
+		fx.Enter, fx.EnterMs, fx.Exit, fx.ExitMs = "fade", in, "fade", out
+		fx.Accent, fx.Scale, fx.Bold = "", 100, false
 	}
 
 	if note.LineType == "title" && fx.Enter == "none" {
@@ -663,7 +717,8 @@ func buildCueHeadTags(fx cueFx, cfg FxConfig, layerOffset int) string {
 		fadeIn = min64(fx.EnterMs/2, 120)
 	}
 	fadeOut := int64(0)
-	if fx.Exit == "fade" || fx.Exit == "shrink" {
+	switch fx.Exit {
+	case "fade", "shrink", "blur", "zoom":
 		fadeOut = fx.ExitMs
 	}
 	if fadeIn > 0 || fadeOut > 0 {
@@ -728,6 +783,19 @@ func buildCueHeadTags(fx cueFx, cfg FxConfig, layerOffset int) string {
 	if fx.Outline > 0 {
 		fmt.Fprintf(&tags, `\bord%s`, fmtNum(fx.Outline))
 	}
+	if fx.Glow {
+		if fx.OutColor == "" {
+			glow := fx.Color
+			if glow == "" {
+				glow = "#4FC3FF"
+			}
+			fmt.Fprintf(&tags, `\3c%s`, assColor(glow))
+		}
+		if fx.Outline <= 0 {
+			tags.WriteString(`\bord4`)
+		}
+		tags.WriteString(`\blur4`)
+	}
 	if fx.LineType == "thought" && fx.Enter != "blur" {
 		tags.WriteString(`\blur0.8`)
 	}
@@ -741,6 +809,9 @@ func buildCueHeadTags(fx cueFx, cfg FxConfig, layerOffset int) string {
 				t0, t0+60, r+5, t0+60, t0+120, r-5, t0+120, t0+180, r+3, t0+180, t0+240, r)
 		case "pulse":
 			fmt.Fprintf(&tags, `\t(%d,%d,%s)\t(%d,%d,%s)`, t0, t0+120, scaleTag(S*112/100), t0+120, t0+260, scaleTag(S))
+		case "jelly":
+			fmt.Fprintf(&tags, `\t(%d,%d,\fscx%d\fscy%d)\t(%d,%d,\fscx%d\fscy%d)\t(%d,%d,%s)`,
+				t0, t0+90, S*116/100, S*88/100, t0+90, t0+180, S*92/100, S*110/100, t0+180, t0+280, scaleTag(S))
 		case "flash":
 			base := fx.Color
 			if base == "" {
@@ -749,8 +820,15 @@ func buildCueHeadTags(fx cueFx, cfg FxConfig, layerOffset int) string {
 			fmt.Fprintf(&tags, `\t(%d,%d,\1c&H00FFFFFF)\t(%d,%d,\1c%s)`, t0, t0+80, t0+80, t0+240, assColor(base))
 		}
 	}
-	if fx.Exit == "shrink" && fx.ExitMs > 0 {
-		fmt.Fprintf(&tags, `\t(%d,%d,%s)`, fx.Dur-fx.ExitMs, fx.Dur, scaleTag(S*10/100))
+	if fx.ExitMs > 0 {
+		switch fx.Exit {
+		case "shrink":
+			fmt.Fprintf(&tags, `\t(%d,%d,%s)`, fx.Dur-fx.ExitMs, fx.Dur, scaleTag(S*10/100))
+		case "zoom":
+			fmt.Fprintf(&tags, `\t(%d,%d,%s)`, fx.Dur-fx.ExitMs, fx.Dur, scaleTag(S*145/100))
+		case "blur":
+			fmt.Fprintf(&tags, `\t(%d,%d,\blur10)`, fx.Dur-fx.ExitMs, fx.Dur)
+		}
 	}
 	if tags.Len() == 0 {
 		return ""
@@ -772,6 +850,15 @@ func renderCueLine(raw string, primary bool, fx cueFx, cfg FxConfig) string {
 		baseColor = fx.Color
 	}
 	emp := cfg.Emphasis
+	if primary && (fx.KwColor != "" || fx.KwScale > 0) {
+		emp.Enabled = true
+		if fx.KwColor != "" {
+			emp.KeywordColor = fx.KwColor
+		}
+		if fx.KwScale > 0 {
+			emp.KeywordScale = fx.KwScale
+		}
+	}
 	if fx.Emphasis >= 2 {
 		emp.KeywordScale = clampInt(emp.KeywordScale+10, 100, 160)
 		emp.KeywordBold = true

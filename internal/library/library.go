@@ -27,6 +27,8 @@ type AIConfig struct {
 	Temperature   float64 `json:"temperature"`
 	AutoGlossary  bool    `json:"autoGlossary"`
 	Thinking      bool    `json:"thinking"` // false: ask hybrid models to skip reasoning (much faster)
+	// Prompts holds only customised prompt texts by prompt id; absent ids use the built-in default.
+	Prompts map[string]string `json:"prompts,omitempty"`
 }
 
 type Settings struct {
@@ -135,6 +137,9 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	s.AI.BaseURL = strings.TrimRight(strings.TrimSpace(s.AI.BaseURL), "/")
 	s.AI.Model = strings.TrimSpace(s.AI.Model)
 	s.AI.FxModel = strings.TrimSpace(s.AI.FxModel)
+	if s.AI.Prompts != nil {
+		s.AI.Prompts = cleanPrompts(s.AI.Prompts)
+	}
 	return s
 }
 
@@ -222,6 +227,7 @@ func (l *Library) Settings() Settings {
 func (l *Library) PublicSettings() Settings {
 	s := l.Settings()
 	s.AI.APIKey = maskKey(s.AI.APIKey)
+	s.AI.Prompts = nil // edited through the prompts API
 	return s
 }
 
@@ -233,6 +239,10 @@ func (l *Library) SaveSettings(in Settings) (Settings, error) {
 		in.AI.APIKey = cur.AI.APIKey
 	}
 	in.AI.APIKey = strings.TrimSpace(in.AI.APIKey)
+	// The settings form omits prompts (nil). An explicit map, including an empty one, replaces them.
+	if in.AI.Prompts == nil {
+		in.AI.Prompts = cur.AI.Prompts
+	}
 	in = in.normalize(l.defaultRoot, l.roots)
 	if len(in.LibRoots) == 0 {
 		return cur, fmt.Errorf("至少需要一个字幕库目录")

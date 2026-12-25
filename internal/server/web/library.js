@@ -1035,6 +1035,7 @@ const FX_ACCENT_OPTS = [
   ["shake", "抖动"],
   ["pulse", "放大回弹"],
   ["flash", "闪白"],
+  ["jelly", "果冻回弹"],
 ];
 const FX_PERCHAR_OPTS = [
   ["none", "关闭"],
@@ -1160,12 +1161,17 @@ function renderFxCueLineHtml(text, cue, cfg, isPrimary) {
     const step = Math.max(35, Math.min(90, Math.floor((dur * 0.6) / Math.max(1, chars.length))));
     return chars.map((ch, idx) => `<span class="lb-fx-char" style="animation-delay:${idx * step}ms">${h(ch === " " ? "\u00a0" : ch)}</span>`).join("");
   }
-  const kws = cfg.emphasis && cfg.emphasis.enabled ? ((isPrimary ? cue.keywords : cue.keywordsSec) || []) : [];
+  // AI-picked keyword colour/scale apply to the primary line even when keyword emphasis is off.
+  const aiKw = isPrimary && !!(cue.kwColor || cue.kwScale);
+  const emp = cfg.emphasis || {};
+  const kws = emp.enabled || aiKw ? ((isPrimary ? cue.keywords : cue.keywordsSec) || []) : [];
   if (!kws.length) return h(text);
   let html = h(text);
   const boost = cue.emphasis >= 2 ? 10 : 0;
-  const scale = Math.max(1, Math.min(1.6, ((cfg.emphasis.keywordScale || 118) + boost) / 100));
-  const kwStyle = `color:${h(cfg.emphasis.keywordColor || "#FFE08A")};font-weight:${cfg.emphasis.keywordBold || boost ? "700" : "inherit"};--fx-kw-scale:${scale}`;
+  const kwScale = isPrimary && cue.kwScale ? cue.kwScale : (emp.keywordScale || 118) + boost;
+  const scale = Math.max(1, Math.min(1.6, kwScale / 100));
+  const kwColor = (isPrimary && cue.kwColor) || emp.keywordColor || "#FFE08A";
+  const kwStyle = `color:${h(kwColor)};font-weight:${emp.keywordBold || boost || aiKw ? "700" : "inherit"};--fx-kw-scale:${scale}`;
   kws.forEach((kw) => {
     const ek = h(kw);
     if (!ek) return;
@@ -1193,9 +1199,9 @@ function paintFxStage() {
   const emp = M.cfg.emphasis || {};
   const toneOn = emp.enabled && emp.toneStyle;
   const lineType = M.cfg.specialRules ? (cue.lineType || "dialogue") : "dialogue";
-  // Directed / raw cues come fully resolved from the server; otherwise follow the live (unsaved) parameters.
+  // Directed / raw cues and AI calm cues come fully resolved from the server; otherwise follow the live (unsaved) parameters.
   const directed = !!(cue.directed || cue.raw);
-  if (!directed) {
+  if (!directed && !cue.calm) {
     cue.enter = M.cfg.enter.type;
     cue.enterMs = M.cfg.enter.ms;
     cue.exit = M.cfg.exit.type;
@@ -1239,9 +1245,13 @@ function paintFxStage() {
   }
   const outColor = cue.outlineColor || b.outlineColor || "#000";
   const outW = cue.outline > 0 ? cue.outline : b.outline;
-  const outlineCss = outW > 0
+  let outlineCss = outW > 0
     ? `0 0 ${Math.max(1, Math.round(outW))}px ${outColor}, 0 0 ${Math.max(1, Math.round(outW))}px ${outColor}, 0 1px ${Math.max(2, Math.round(outW * 1.4))}px ${outColor}`
     : (b.shadow > 0 ? `0 1px 3px rgba(0,0,0,0.85)` : "none");
+  if (cue.glow) {
+    const gc = cue.outlineColor || "#4FC3FF";
+    outlineCss = `0 0 4px ${gc}, 0 0 10px ${gc}, 0 0 18px ${gc}`;
+  }
   const boxBg = b.backBox ? `rgba(0,0,0,${Math.max(0.15, Math.min(0.92, (b.backOpacity || 55) / 100))})` : "transparent";
   const animCls = FX_ANIM_CLASSES.includes(cue.enter) ? `anim-${cue.enter}` : "";
   const italic = (lineType === "song" || lineType === "narration" || lineType === "thought") ? "italic" : "normal";
@@ -1273,6 +1283,8 @@ function paintFxStage() {
     if (lineType !== "dialogue") bits.push(lineType);
     if (cue.tone && cue.tone !== "normal") bits.push(cue.tone);
     if (directed && enterLabel) bits.push(enterLabel);
+    if (cue.calm) bits.push("轻量淡入");
+    if (cue.glow) bits.push("发光");
     if (cue.accent) bits.push((FX_ACCENT_OPTS.find((x) => x[0] === cue.accent) || ["", cue.accent])[1]);
     counter.textContent = `预览第 ${idx + 1} / ${list.length} 句${bits.length ? " · " + bits.join(" · ") : ""}`;
   }
@@ -1993,7 +2005,78 @@ async function loadDevLogs() {
     : '<div class="lb-note warn">日志目录不可写，任务日志只保存在内存里。</div>';
 }
 
-document.addEventListener("settingstab", (ev) => { if (ev.detail === "dev") loadDevLogs(); });
+document.addEventListener("settingstab", (ev) => {
+  if (ev.detail === "dev") loadDevLogs();
+  if (ev.detail === "prompts") loadPrompts();
+});
+
+// ---------- custom prompts ----------
+
+const PR = { list: [], sel: "", drafts: {} };
+
+async function loadPrompts() {
+  const box = $("promptEditor");
+  if (!box) return;
+  try { PR.list = await api("/api/library/prompts"); } catch (err) { box.innerHTML = `<div class="lb-note warn">${h(err.message)}</div>`; return; }
+  if (!PR.list.some((p) => p.id === PR.sel)) PR.sel = PR.list.length ? PR.list[0].id : "";
+  renderPrompts();
+}
+
+function promptDirty(p) { return PR.drafts[p.id] !== undefined && PR.drafts[p.id] !== p.value; }
+
+function promptListHtml() {
+  let group = "";
+  return PR.list.map((p) => {
+    const head = p.group !== group ? `<div class="lb-prompt-group">${h((group = p.group))}</div>` : "";
+    const mark = promptDirty(p) ? '<span class="chip warn">未保存</span>' : p.custom ? '<span class="chip accent">已自定义</span>' : "";
+    return `${head}<button class="lb-prompt-item ${p.id === PR.sel ? "active" : ""}" data-act="promptPick" data-arg="${h(p.id)}"><span>${h(p.label)}</span>${mark}</button>`;
+  }).join("");
+}
+
+function renderPrompts() {
+  const box = $("promptEditor");
+  const p = PR.list.find((x) => x.id === PR.sel);
+  if (!box || !p) return;
+  const text = PR.drafts[p.id] ?? p.value;
+  box.innerHTML = `<div class="lb-prompt">
+    <div class="lb-prompt-list" id="promptList">${promptListHtml()}</div>
+    <div class="lb-prompt-edit">
+      <div class="lb-prompt-head"><h2>${h(p.group)} · ${h(p.label)}</h2>${p.custom ? '<span class="chip accent">已自定义</span>' : '<span class="chip mute">默认</span>'}</div>
+      <p class="muted">${h(p.desc)}</p>
+      <textarea id="promptText" class="lb-fx-textarea lb-prompt-text" spellcheck="false">${h(text)}</textarea>
+      <div class="lb-log-files-bar">
+        <span class="muted" id="promptCount">${[...text].length} 字</span>
+        <span class="lb-spacer"></span>
+        <button class="sm" data-act="promptRevert" ${promptDirty(p) ? "" : "disabled"}>撤销修改</button>
+        <button class="sm" data-act="promptReset" ${p.custom || promptDirty(p) ? "" : "disabled"}>恢复默认</button>
+        <button class="sm primary" data-act="promptSave" ${promptDirty(p) ? "" : "disabled"}>保存</button>
+      </div>
+      ${p.fixed ? `<details class="lb-prompt-fixed"><summary>程序固定追加的部分（输入说明、输出格式和校验规则，不可修改）</summary><pre>${h(p.fixed)}</pre></details>` : ""}
+      <p class="muted">提示词改动后，用到它的 AI 结果不再命中旧缓存，下次生成会重新调用接口；恢复默认后旧缓存仍可复用。</p>
+    </div>
+  </div>`;
+}
+
+async function savePrompts(changes) {
+  const body = {};
+  PR.list.forEach((p) => { if (p.custom) body[p.id] = p.value; });
+  Object.assign(body, changes);
+  Object.keys(body).forEach((k) => { if (body[k] === null) delete body[k]; });
+  PR.list = await api("/api/library/prompts", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+document.addEventListener("input", (ev) => {
+  if (ev.target.id !== "promptText") return;
+  const p = PR.list.find((x) => x.id === PR.sel);
+  if (!p) return;
+  PR.drafts[p.id] = ev.target.value;
+  $("promptCount").textContent = `${[...ev.target.value].length} 字`;
+  $("promptList").innerHTML = promptListHtml();
+  const dirty = promptDirty(p);
+  document.querySelector('[data-act="promptSave"]').disabled = !dirty;
+  document.querySelector('[data-act="promptRevert"]').disabled = !dirty;
+  document.querySelector('[data-act="promptReset"]').disabled = !(p.custom || dirty);
+});
 
 const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
 const LOG_LEVEL_LABEL = { debug: "调试", info: "信息", warn: "警告", error: "错误" };
@@ -2578,6 +2661,27 @@ const ACT = {
     try { await api(`/api/logs/file?name=${encodeURIComponent(name)}`, { method: "DELETE" }); loadDevLogs(); } catch (err) { toast(err.message); }
   },
   devLogsRefresh() { loadDevLogs(); },
+  promptPick(id) { PR.sel = id; renderPrompts(); },
+  promptRevert() { delete PR.drafts[PR.sel]; renderPrompts(); },
+  async promptSave() {
+    const text = PR.drafts[PR.sel];
+    if (text === undefined) return;
+    try {
+      await savePrompts({ [PR.sel]: text.trim() ? text : null });
+      delete PR.drafts[PR.sel];
+      renderPrompts();
+      toast("提示词已保存");
+    } catch (err) { toast(err.message); }
+  },
+  async promptReset() {
+    if (!confirm("恢复为默认提示词？你的修改会丢失。")) return;
+    try {
+      await savePrompts({ [PR.sel]: null });
+      delete PR.drafts[PR.sel];
+      renderPrompts();
+      toast("已恢复默认");
+    } catch (err) { toast(err.message); }
+  },
   async devLogsClear() {
     if (!confirm("清除全部日志？运行中任务的日志会保留，其余任务日志文件、app.log 和任务页里已结束任务的日志都会清空。")) return;
     try {

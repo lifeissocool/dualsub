@@ -106,6 +106,8 @@ type FxNote struct {
 	// Raw is a validated AI-written ASS override block (experimental mode); RawErr records why one was rejected.
 	Raw    string `json:"raw,omitempty"`
 	RawErr string `json:"rawErr,omitempty"`
+	// Mood is the batch atmosphere the AI reported; plain cues use it to pick their fade length.
+	Mood string `json:"mood,omitempty"`
 }
 
 type FxPreset struct {
@@ -162,6 +164,10 @@ type FxPreviewCue struct {
 	Rotate       int     `json:"rotate,omitempty"`
 	Directed     bool    `json:"directed,omitempty"`
 	Raw          bool    `json:"raw,omitempty"`
+	KwColor      string  `json:"kwColor,omitempty"`
+	KwScale      int     `json:"kwScale,omitempty"`
+	Glow         bool    `json:"glow,omitempty"`
+	Calm         bool    `json:"calm,omitempty"`
 }
 
 func DefaultFxConfig(base Style) FxConfig {
@@ -1210,6 +1216,10 @@ func BuildFxPreview(cues []Cue, notes map[int]FxNote, cfg FxConfig) []FxPreviewC
 			Rotate:       fx.Rotate,
 			Directed:     fx.Directed,
 			Raw:          fx.RawTags != "",
+			KwColor:      fx.KwColor,
+			KwScale:      fx.KwScale,
+			Glow:         fx.Glow,
+			Calm:         fx.Calm,
 		})
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].Index < out[b].Index })

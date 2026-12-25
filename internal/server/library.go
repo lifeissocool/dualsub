@@ -60,6 +60,8 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("POST /api/library/fx/run", s.libFxRun)
 	m.HandleFunc("GET /api/library/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.lib.PublicSettings()) })
 	m.HandleFunc("PUT /api/library/settings", s.libSaveSettings)
+	m.HandleFunc("GET /api/library/prompts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.lib.Prompts()) })
+	m.HandleFunc("PUT /api/library/prompts", s.libSavePrompts)
 	m.HandleFunc("POST /api/library/ai/test", s.libAITest)
 }
 
@@ -593,4 +595,13 @@ func (s *Server) libFxRun(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.lib.StartFx(req)
 	reply(w, snap, err)
+}
+
+func (s *Server) libSavePrompts(w http.ResponseWriter, r *http.Request) {
+	var req map[string]string
+	if !decode(w, r, &req) {
+		return
+	}
+	list, err := s.lib.SavePrompts(req)
+	reply(w, list, err)
 }

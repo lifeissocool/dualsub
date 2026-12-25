@@ -571,11 +571,11 @@ func (l *Library) FxPlan(req FxRequest) (FxPlanView, error) {
 				if len(previewCues) == 0 {
 					previewCues = fileCues
 					if cfg.UseAI {
-						previewNotes = l.cachedFxNotesForCues(fileCues, cfg, st.AI.Model, batchSize)
+						previewNotes = l.cachedFxNotesForCues(fileCues, cfg, st.AI.forFx(), batchSize)
 					}
 				}
 				if cfg.UseAI {
-					totalB, uncachedB := l.countFxBatches(fileCues, cfg, st.AI.Model, batchSize)
+					totalB, uncachedB := l.countFxBatches(fileCues, cfg, st.AI.forFx(), batchSize)
 					view.TotalBatches += totalB
 					view.UncachedBatches += uncachedB
 				}
@@ -621,7 +621,7 @@ func (l *Library) FxPreview(req FxRequest) (FxPreviewResult, error) {
 					if fc, ok := l.readFileSubCues(*src); ok {
 						sampleCues = fc
 						if cfg.UseAI {
-							notes = l.cachedFxNotesForCues(fc, cfg, st.AI.Model, st.AI.BatchSize)
+							notes = l.cachedFxNotesForCues(fc, cfg, st.AI, st.AI.BatchSize)
 						}
 						break
 					}
