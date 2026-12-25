@@ -67,6 +67,9 @@ func New(roots []string) (*Server, error) {
 		return nil, err
 	}
 	jobs := job.NewManager()
+	if err := jobs.SetLogDir(filepath.Join(dataDir, "logs")); err != nil {
+		fmt.Fprintln(os.Stderr, "无法创建日志目录，任务日志只保存在内存里:", err)
+	}
 	s := &Server{
 		roots:  cleaned,
 		jobs:   jobs,
@@ -89,11 +92,6 @@ func New(roots []string) (*Server, error) {
 	})
 	s.routes()
 	s.libraryRoutes()
-	go func() {
-		if _, err := lib.StartScan(); err != nil {
-			fmt.Fprintln(os.Stderr, "初始扫描失败:", err)
-		}
-	}()
 	return s, nil
 }
 
@@ -107,6 +105,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/scan", s.handleScan)
 	s.mux.HandleFunc("/api/jobs", s.handleJobs)
 	s.mux.HandleFunc("/api/jobs/", s.handleJobItem)
+	s.mux.HandleFunc("GET /api/logs", s.handleLogList)
+	s.mux.HandleFunc("DELETE /api/logs", s.handleLogClear)
+	s.mux.HandleFunc("GET /api/logs/file", s.handleLogFile)
+	s.mux.HandleFunc("DELETE /api/logs/file", s.handleLogDelete)
+	s.mux.HandleFunc("GET /api/logs/view", s.handleLogView)
 	s.mux.HandleFunc("/api/online/config", s.handleOnlineConfig)
 	s.mux.HandleFunc("/api/online/search", s.handleOnlineSearch)
 	s.mux.HandleFunc("/api/online/preview", s.handleOnlinePreview)
@@ -315,7 +318,7 @@ func (s *Server) handleJobItem(w http.ResponseWriter, r *http.Request) {
 		if entries == nil {
 			entries = []job.LogEntry{}
 		}
-		writeJSON(w, map[string]any{"entries": entries, "dropped": dropped})
+		writeJSON(w, map[string]any{"entries": entries, "dropped": dropped, "file": s.jobs.LogFileName(id)})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
@@ -378,4 +381,73 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func (s *Server) handleLogList(w http.ResponseWriter, r *http.Request) {
+	files, err := s.jobs.LogFiles()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	if files == nil {
+		files = []job.LogFile{}
+	}
+	var total int64
+	for _, f := range files {
+		total += f.Size
+	}
+	var appSize int64
+	if p, err := s.jobs.LogFilePath("app.log"); err == nil {
+		if st, err := os.Stat(p); err == nil {
+			appSize = st.Size()
+		}
+	}
+	writeJSON(w, map[string]any{"dir": s.jobs.LogDir(), "files": files, "totalSize": total + appSize, "appLogSize": appSize})
+}
+
+func (s *Server) handleLogClear(w http.ResponseWriter, r *http.Request) {
+	n, err := s.jobs.ClearLogs()
+	if err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, map[string]any{"removed": n})
+}
+
+func (s *Server) handleLogFile(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	path, err := s.jobs.LogFilePath(name)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	if _, err := os.Stat(path); err != nil {
+		writeErr(w, 404, fmt.Errorf("日志文件不存在"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	}
+	http.ServeFile(w, r, path)
+}
+
+func (s *Server) handleLogDelete(w http.ResponseWriter, r *http.Request) {
+	if err := s.jobs.DeleteLogFile(r.URL.Query().Get("name")); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLogView(w http.ResponseWriter, r *http.Request) {
+	title, entries, err := s.jobs.ReadLogFile(r.URL.Query().Get("name"))
+	if err != nil {
+		writeErr(w, 404, err)
+		return
+	}
+	if entries == nil {
+		entries = []job.LogEntry{}
+	}
+	writeJSON(w, map[string]any{"title": title, "entries": entries})
 }

@@ -73,6 +73,8 @@ type Manager struct {
 	onlineCfg func() online.Config
 	lookup    func(provider, id string) (online.Candidate, bool)
 	onDone    func(Snapshot)
+	logDir    string
+	appMu     sync.Mutex
 }
 
 // OnLegacyDone is called after a classic convert/merge job finishes.
@@ -113,17 +115,19 @@ func (m *Manager) StartTaskN(title, kind string, items []TaskItem, workers int, 
 		files[i] = FileState{Path: it.Key, Label: it.Label, Status: StatusQueued, Message: "等待中"}
 	}
 	snap := Snapshot{ID: id, Title: title, Kind: kind, Status: StatusQueued, CreatedAt: time.Now(), Files: files, Total: len(files), Message: "排队中"}
+	jl := m.newJobLog(id, title, snap.CreatedAt)
 	m.mu.Lock()
-	m.jobs[id] = &run{snap: snap, cancel: cancel, log: &jobLog{}}
+	m.jobs[id] = &run{snap: snap, cancel: cancel, log: jl}
 	m.order = append(m.order, id)
 	m.trimLocked()
 	m.mu.Unlock()
 	m.broadcast(snap)
 	go func() {
 		defer cancel()
+		defer jl.close()
 		started := time.Now()
-		jl := m.jobLogOf(id)
 		root := withLog(ctx, jl, "")
+		m.AppLogf(LogInfo, "任务开始：%s（%d 项）日志文件 %s", title, len(items), firstNonEmpty(jl.name, "无"))
 		Logf(root, LogInfo, "任务开始：%s（%d 项，同时处理 %d 项）", title, len(items), workers)
 		m.update(id, func(s *Snapshot) { s.Status = StatusRunning; s.Message = "处理中" })
 		next := make(chan int)
@@ -153,7 +157,13 @@ func (m *Manager) StartTaskN(title, kind string, items []TaskItem, workers int, 
 			m.finish(id)
 		}
 		if s, ok := m.Get(id); ok {
-			Logf(root, LogInfo, "任务结束：%s，耗时 %s", s.Message, time.Since(started).Round(100*time.Millisecond))
+			elapsed := time.Since(started).Round(100 * time.Millisecond)
+			Logf(root, LogInfo, "任务结束：%s，耗时 %s", s.Message, elapsed)
+			lv := LogInfo
+			if s.Status != StatusDone {
+				lv = LogWarn
+			}
+			m.AppLogf(lv, "任务结束：%s → %s，耗时 %s", title, s.Message, elapsed)
 		}
 		if onFinish != nil {
 			if s, ok := m.Get(id); ok {
@@ -356,14 +366,20 @@ func (m *Manager) Start(req Request) (Snapshot, error) {
 		Total:     len(files),
 		Message:   "排队中",
 	}
+	jl := m.newJobLog(id, "转换合并", snap.CreatedAt)
 	m.mu.Lock()
-	m.jobs[id] = &run{snap: snap, cancel: cancel, log: &jobLog{}}
+	m.jobs[id] = &run{snap: snap, cancel: cancel, log: jl}
 	m.order = append(m.order, id)
 	m.trimLocked()
 	m.mu.Unlock()
 	m.broadcast(snap)
 	go func() {
+		m.AppLogf(LogInfo, "任务开始：转换合并（%d 个文件）日志文件 %s", len(req.Files), firstNonEmpty(jl.name, "无"))
 		m.execute(ctx, id, req)
+		jl.close()
+		if s, ok := m.Get(id); ok {
+			m.AppLogf(LogInfo, "任务结束：转换合并 → %s", s.Message)
+		}
 		if m.onDone != nil {
 			if s, ok := m.Get(id); ok {
 				m.onDone(s)

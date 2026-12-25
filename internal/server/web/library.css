@@ -273,3 +273,7 @@ button.danger { color: var(--danger); }
 .lb-log-line.lv-info .lv { color: #6fd3a8; }
 .lb-log-line.lv-warn .lv, .lb-log-line.lv-warn .m { color: #ffc861; }
 .lb-log-line.lv-error .lv, .lb-log-line.lv-error .m { color: #ff7b7b; }
+.lb-log-files-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.lb-log-files { max-height: 420px; overflow: auto; }
+.lb-log-fname { font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
+.lb-row-acts { white-space: nowrap; text-align: right; }

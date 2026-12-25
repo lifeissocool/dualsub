@@ -1965,6 +1965,36 @@ async function previewSub(id) {
 
 // ---------- developer mode: task log ----------
 
+async function loadDevLogs() {
+  const box = $("devLogs");
+  if (!box) return;
+  let d;
+  try { d = await api("/api/logs"); } catch (err) { box.innerHTML = `<div class="lb-note warn">${h(err.message)}</div>`; return; }
+  const files = d.files || [];
+  const rows = files.map((f) => `<tr>
+      <td class="muted">${logStamp(f.modTime)}</td>
+      <td>${h(f.title || f.name)}${f.active ? ' <span class="chip accent">运行中</span>' : ""}<div class="muted lb-log-fname">${h(f.name)}</div></td>
+      <td class="num">${formatSize(f.size)}</td>
+      <td class="lb-row-acts">
+        <button class="sm" data-act="logFileView" data-arg="${h(f.name)}">查看</button>
+        <button class="sm" data-act="logFileDownload" data-arg="${h(f.name)}">下载</button>
+        <button class="sm danger" data-act="logFileDelete" data-arg="${h(f.name)}" ${f.active ? "disabled" : ""}>删除</button>
+      </td></tr>`).join("");
+  box.innerHTML = d.dir ? `
+    <p class="muted">日志目录：<code>${h(d.dir)}</code>。每个任务一个文件（<code>jobs/</code>），<code>app.log</code> 记录每个任务的开始和结束。超过 30 天的任务日志会在服务启动时自动删除。</p>
+    <div class="lb-log-files-bar">
+      <span>共 ${files.length} 个任务日志，合计 ${formatSize(d.totalSize || 0)}</span>
+      <span class="lb-spacer"></span>
+      <button class="sm" data-act="logFileDownload" data-arg="app.log" ${d.appLogSize ? "" : "disabled"}>下载 app.log（${formatSize(d.appLogSize || 0)}）</button>
+      <button class="sm" data-act="devLogsRefresh">刷新</button>
+      <button class="sm danger" data-act="devLogsClear" ${files.length || d.appLogSize ? "" : "disabled"}>清除全部日志</button>
+    </div>
+    ${files.length ? `<div class="lb-log-files"><table class="lb-manage-table"><thead><tr><th>时间</th><th>任务</th><th class="num">大小</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">还没有任务日志。</p>'}`
+    : '<div class="lb-note warn">日志目录不可写，任务日志只保存在内存里。</div>';
+}
+
+document.addEventListener("settingstab", (ev) => { if (ev.detail === "dev") loadDevLogs(); });
+
 const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
 const LOG_LEVEL_LABEL = { debug: "调试", info: "信息", warn: "警告", error: "错误" };
 
@@ -1977,11 +2007,19 @@ function jobLogText(entries) {
   return entries.map((e) => `${logTime(e.time)} [${LOG_LEVEL_LABEL[e.level] || e.level}]${e.item ? ` [${e.item}]` : ""} ${e.msg}`).join("\n");
 }
 
-function openJobLog(jobId) {
-  const job = L.jobs.get(jobId);
+function logStamp(t) {
+  const d = new Date(t);
+  return `${d.toLocaleDateString("zh-CN")} ${d.toLocaleTimeString("zh-CN", { hour12: false })}`;
+}
+
+// openJobLog shows a running/recent task's log (jobId) or a saved log file (file).
+function openJobLog(jobId, file = "") {
+  const job = jobId ? L.jobs.get(jobId) : null;
   openModal({
     kind: "jobLog",
     jobId,
+    file,
+    fileTitle: "",
     entries: [],
     dropped: 0,
     level: "debug",
@@ -2001,12 +2039,14 @@ function openJobLog(jobId) {
     async load() {
       const me = M;
       try {
-        const d = await api(`/api/jobs/${jobId}/log`);
+        const d = jobId ? await api(`/api/jobs/${jobId}/log`) : await api(`/api/logs/view?name=${encodeURIComponent(file)}`);
         if (M !== me) return;
         const body = $("libModal").querySelector(".lb-modal-body");
         M.stick = !M.loaded || !body || body.scrollHeight - body.scrollTop - body.clientHeight < 40;
         M.entries = d.entries || [];
         M.dropped = d.dropped || 0;
+        if (d.file) M.file = d.file;
+        if (d.title) M.fileTitle = d.title;
         M.err = "";
       } catch (err) {
         if (M !== me) return;
@@ -2014,7 +2054,7 @@ function openJobLog(jobId) {
       }
       M.loaded = true;
       drawModal();
-      const j = L.jobs.get(jobId);
+      const j = jobId && L.jobs.get(jobId);
       if (j && (j.status === "running" || j.status === "queued")) {
         M.timer = setTimeout(() => { if (M === me) M.load(); }, 1500);
       }
@@ -2029,13 +2069,15 @@ function openJobLog(jobId) {
       const rows = M.visible();
       const counts = { warn: 0, error: 0 };
       M.entries.forEach((e) => { if (counts[e.level] !== undefined) counts[e.level]++; });
-      const j = L.jobs.get(jobId) || job || {};
+      const j = (jobId && L.jobs.get(jobId)) || job || {};
       const running = j.status === "running" || j.status === "queued";
+      const state = !jobId ? "已保存的日志文件。" : running ? "运行中，每 1.5 秒自动刷新。" : "任务已结束。";
+      const where = M.file ? `日志文件：logs/jobs/${h(M.file)}` : "这个任务没有日志文件，只保存在内存里。";
       const lines = rows.map((e) => `<div class="lb-log-line lv-${h(e.level)}"><span class="t">${logTime(e.time)}</span><span class="lv">${LOG_LEVEL_LABEL[e.level] || h(e.level)}</span>${e.item ? `<span class="it" title="${h(e.item)}">${h(e.item)}</span>` : `<span class="it muted">任务</span>`}<span class="m">${h(e.msg)}</span></div>`).join("");
       return {
         wide: true,
-        title: `任务日志 · ${j.title || jobId}`,
-        sub: `${running ? "运行中，每 1.5 秒自动刷新。" : "任务已结束。"}共 ${M.entries.length} 条${counts.warn ? `，<span style="color:#b26a00">警告 ${counts.warn}</span>` : ""}${counts.error ? `，<span style="color:var(--danger)">错误 ${counts.error}</span>` : ""}${M.dropped ? `，中间 ${M.dropped} 条较早记录已省略` : ""}。日志只保存在内存里，重启服务后清空。`,
+        title: `任务日志 · ${h(j.title || M.fileTitle || jobId || M.file)}`,
+        sub: `${state}共 ${M.entries.length} 条${counts.warn ? `，<span style="color:#b26a00">警告 ${counts.warn}</span>` : ""}${counts.error ? `，<span style="color:var(--danger)">错误 ${counts.error}</span>` : ""}${M.dropped ? `，页面里省略了中间 ${M.dropped} 条，日志文件里是完整的` : ""}。${where}`,
         body: `<div class="lb-log-bar">
             <select data-chg="joblog" data-k="level">
               ${[["debug", "全部级别"], ["info", "信息及以上"], ["warn", "只看警告和错误"], ["error", "只看错误"]].map(([v, t]) => `<option value="${v}" ${M.level === v ? "selected" : ""}>${t}</option>`).join("")}
@@ -2529,12 +2571,28 @@ const ACT = {
     try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { toast(err.message); }
   },
   jobLog(id) { openJobLog(id); },
+  logFileView(name) { openJobLog("", name); },
+  logFileDownload(name) { location.href = `/api/logs/file?name=${encodeURIComponent(name)}&download=1`; },
+  async logFileDelete(name) {
+    if (!confirm(`删除日志文件 ${name}？`)) return;
+    try { await api(`/api/logs/file?name=${encodeURIComponent(name)}`, { method: "DELETE" }); loadDevLogs(); } catch (err) { toast(err.message); }
+  },
+  devLogsRefresh() { loadDevLogs(); },
+  async devLogsClear() {
+    if (!confirm("清除全部日志？运行中任务的日志会保留，其余任务日志文件、app.log 和任务页里已结束任务的日志都会清空。")) return;
+    try {
+      const d = await api("/api/logs", { method: "DELETE" });
+      toast(`已清除 ${d.removed} 个任务日志文件`);
+      loadDevLogs();
+    } catch (err) { toast(err.message); }
+  },
   async jobLogCopy() {
     if (!M || M.kind !== "jobLog") return;
     try { await navigator.clipboard.writeText(jobLogText(M.visible())); toast("日志已复制"); } catch (err) { toast("复制失败：" + err.message); }
   },
   jobLogDownload() {
     if (!M || M.kind !== "jobLog") return;
+    if (M.file) { location.href = `/api/logs/file?name=${encodeURIComponent(M.file)}&download=1`; return; }
     const blob = new Blob([jobLogText(M.entries)], { type: "text/plain;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);

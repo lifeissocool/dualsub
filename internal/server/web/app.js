@@ -42,6 +42,7 @@ function showSettingsTab(tab) {
   document.querySelectorAll("#page-settings [data-set-sec]").forEach((el) => el.classList.toggle("hidden", el.dataset.setSec !== tab));
   $("setTitle").textContent = SETTING_TABS[tab][0];
   $("setDesc").textContent = SETTING_TABS[tab][1];
+  document.dispatchEvent(new CustomEvent("settingstab", { detail: tab }));
   return tab;
 }
 

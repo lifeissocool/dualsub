@@ -309,7 +309,12 @@
             <h2>开发者模式</h2>
             <label class="check"><input type="checkbox" id="setDevMode" /> 开启开发者模式</label>
             <p class="muted">开启后，「任务」页每个任务旁会出现「日志」按钮，可以查看执行过程：每一步的进度、每次 AI 请求的模型、参数、耗时、token 用量（含思考 token）、重试和回退原因，以及失败的完整错误。</p>
-            <p class="muted">日志始终在后台记录（只在内存里，每个任务最多 5000 条，重启服务后清空），所以开启前已经跑过的任务也能查看。日志不会记录 API Key。</p>
+            <p class="muted">日志始终在后台记录，开启前已经跑过的任务也能查看。日志不会记录 API Key。</p>
+          </section>
+
+          <section class="card lb-form-card" data-set-sec="dev">
+            <h2>日志文件</h2>
+            <div id="devLogs"><p class="muted">正在读取…</p></div>
           </section>
 
           <section class="card lb-form-card lb-span-2" id="fxPresetsCard" data-set-sec="fx">
