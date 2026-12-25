@@ -9,11 +9,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"dualsub/internal/job"
 )
 
 type chatMsg struct {
@@ -25,30 +29,171 @@ var aiHTTP = &http.Client{Timeout: 180 * time.Second}
 
 func (c AIConfig) ready() error {
 	if c.BaseURL == "" || c.Model == "" {
-		return fmt.Errorf("请先在「设置 → AI 翻译」里填写接口地址和模型")
+		return fmt.Errorf("请先在「设置 → AI 配置」里填写接口地址和模型")
 	}
 	if c.APIKey == "" && !strings.Contains(c.BaseURL, "localhost") && !strings.Contains(c.BaseURL, "127.0.0.1") {
-		return fmt.Errorf("请先在「设置 → AI 翻译」里填写 API Key")
+		return fmt.Errorf("请先在「设置 → AI 配置」里填写 API Key")
 	}
 	return nil
 }
 
+// forFx is the config used for AI subtitle effects: same endpoint, optionally a different model and concurrency.
+func (c AIConfig) forFx() AIConfig {
+	if c.FxModel != "" {
+		c.Model = c.FxModel
+	}
+	if c.FxConcurrency > 0 {
+		c.Concurrency = c.FxConcurrency
+	}
+	return c
+}
+
+// chatOpts are optional speed / robustness hints; endpoints that reject them are retried without them.
+type chatOpts struct {
+	JSON      bool // response_format json_object
+	MaxTokens int
+}
+
+// plainEndpoints remembers base URL + model pairs that rejected the optional request fields.
+var plainEndpoints sync.Map
+
+// thinkingOffFields is the vendor-specific switch that turns off reasoning for hybrid thinking models.
+func thinkingOffFields(baseURL string) map[string]any {
+	u := strings.ToLower(baseURL)
+	switch {
+	case strings.Contains(u, "deepseek.com"), strings.Contains(u, "bigmodel.cn"), strings.Contains(u, "z.ai"):
+		return map[string]any{"thinking": map[string]string{"type": "disabled"}}
+	case strings.Contains(u, "api.openai.com"), strings.Contains(u, ":11434"), strings.Contains(u, "ollama"):
+		return map[string]any{"reasoning_effort": "none"}
+	default:
+		return map[string]any{"enable_thinking": false}
+	}
+}
+
 func chat(ctx context.Context, cfg AIConfig, system, user string) (string, error) {
+	return chatWith(ctx, cfg, system, user, chatOpts{})
+}
+
+func chatWith(ctx context.Context, cfg AIConfig, system, user string, opts chatOpts) (string, error) {
 	if err := cfg.ready(); err != nil {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model":       cfg.Model,
 		"temperature": cfg.Temperature,
 		"messages":    []chatMsg{{Role: "system", Content: system}, {Role: "user", Content: user}},
-	})
+	}
+	if opts.MaxTokens > 0 {
+		payload["max_tokens"] = opts.MaxTokens
+	}
+	promptChars := utf8.RuneCountInString(system) + utf8.RuneCountInString(user)
+	endpointKey := cfg.BaseURL + "\n" + cfg.Model
+	_, plain := plainEndpoints.Load(endpointKey)
+	extras := !plain && (!cfg.Thinking || opts.JSON)
+	if extras {
+		withExtras := make(map[string]any, len(payload)+3)
+		for k, v := range payload {
+			withExtras[k] = v
+		}
+		if !cfg.Thinking {
+			for k, v := range thinkingOffFields(cfg.BaseURL) {
+				withExtras[k] = v
+			}
+		}
+		if opts.JSON {
+			withExtras["response_format"] = map[string]string{"type": "json_object"}
+		}
+		res, err := postChatLogged(ctx, cfg, withExtras, promptChars)
+		if err == nil || (res.status != http.StatusBadRequest && res.status != http.StatusUnprocessableEntity) {
+			return res.reply, err
+		}
+		job.Logf(ctx, job.LogWarn, "接口不接受可选参数（关闭思考 / JSON 输出），去掉后重试")
+		res, err = postChatLogged(ctx, cfg, payload, promptChars)
+		if err == nil {
+			plainEndpoints.Store(endpointKey, true)
+			job.Logf(ctx, job.LogWarn, "已记住：%s 之后不再发送可选参数", cfg.Model)
+		}
+		return res.reply, err
+	}
+	res, err := postChatLogged(ctx, cfg, payload, promptChars)
+	return res.reply, err
+}
+
+type chatResult struct {
+	reply           string
+	status          int
+	promptTokens    int
+	outputTokens    int
+	reasoningTokens int
+	cachedTokens    int
+	reasoningChars  int
+}
+
+// requestExtras describes the optional request fields for the developer log.
+func requestExtras(payload map[string]any) string {
+	var parts []string
+	for _, k := range []string{"thinking", "enable_thinking", "reasoning_effort"} {
+		if v, ok := payload[k]; ok {
+			b, _ := json.Marshal(v)
+			parts = append(parts, k+"="+string(b))
+		}
+	}
+	if _, ok := payload["response_format"]; ok {
+		parts = append(parts, "JSON 输出")
+	}
+	if v, ok := payload["max_tokens"]; ok {
+		parts = append(parts, fmt.Sprintf("max_tokens=%v", v))
+	}
+	if len(parts) == 0 {
+		return "无"
+	}
+	return strings.Join(parts, "，")
+}
+
+func postChatLogged(ctx context.Context, cfg AIConfig, payload map[string]any, promptChars int) (chatResult, error) {
+	host := cfg.BaseURL
+	if u, err := neturl.Parse(cfg.BaseURL); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	job.Logf(ctx, job.LogDebug, "AI 请求 → %s @ %s，提示 %d 字，参数：%s", cfg.Model, host, promptChars, requestExtras(payload))
+	start := time.Now()
+	res, err := postChat(ctx, cfg, payload)
+	took := time.Since(start).Round(100 * time.Millisecond)
+	if err != nil {
+		level := job.LogError
+		if ctx.Err() != nil {
+			level = job.LogWarn
+		}
+		job.Logf(ctx, level, "AI 失败 ← %s，耗时 %s：%v", cfg.Model, took, err)
+		return res, err
+	}
+	usage := "接口未返回用量"
+	if res.promptTokens+res.outputTokens > 0 {
+		usage = fmt.Sprintf("输入 %d tokens（缓存命中 %d），输出 %d tokens", res.promptTokens, res.cachedTokens, res.outputTokens)
+		if res.reasoningTokens > 0 {
+			usage += fmt.Sprintf("，其中思考 %d tokens", res.reasoningTokens)
+		}
+	}
+	if res.reasoningChars > 0 {
+		usage += fmt.Sprintf("，思考内容 %d 字", res.reasoningChars)
+	}
+	level := job.LogInfo
+	if res.reasoningTokens > 0 || res.reasoningChars > 0 {
+		level = job.LogWarn
+	}
+	job.Logf(ctx, level, "AI 响应 ← %s，耗时 %s，回复 %d 字，%s", cfg.Model, took, utf8.RuneCountInString(res.reply), usage)
+	return res, nil
+}
+
+func postChat(ctx context.Context, cfg AIConfig, payload map[string]any) (chatResult, error) {
+	body, _ := json.Marshal(payload)
 	url := cfg.BaseURL
 	if !strings.HasSuffix(url, "/chat/completions") {
 		url += "/chat/completions"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return chatResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if cfg.APIKey != "" {
@@ -56,19 +201,34 @@ func chat(ctx context.Context, cfg AIConfig, system, user string) (string, error
 	}
 	resp, err := aiHTTP.Do(req)
 	if err != nil {
-		return "", redactKey(fmt.Errorf("请求 AI 接口失败: %w", err), cfg.APIKey)
+		return chatResult{}, redactKey(fmt.Errorf("请求 AI 接口失败: %w", err), cfg.APIKey)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	var out struct {
 		Choices []struct {
-			Message chatMsg `json:"message"`
+			Message struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+			} `json:"message"`
 		} `json:"choices"`
+		Usage struct {
+			PromptTokens        int `json:"prompt_tokens"`
+			CompletionTokens    int `json:"completion_tokens"`
+			PromptCacheHit      int `json:"prompt_cache_hit_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			CompletionTokensDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+		} `json:"usage"`
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &out)
+	res := chatResult{status: resp.StatusCode}
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.TrimSpace(string(raw))
 		if out.Error != nil && out.Error.Message != "" {
@@ -77,12 +237,18 @@ func chat(ctx context.Context, cfg AIConfig, system, user string) (string, error
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return "", redactKey(fmt.Errorf("AI 接口返回 %d: %s", resp.StatusCode, msg), cfg.APIKey)
+		return res, redactKey(fmt.Errorf("AI 接口返回 %d: %s", resp.StatusCode, msg), cfg.APIKey)
 	}
 	if len(out.Choices) == 0 {
-		return "", fmt.Errorf("AI 接口没有返回内容")
+		return res, fmt.Errorf("AI 接口没有返回内容")
 	}
-	return out.Choices[0].Message.Content, nil
+	res.reply = out.Choices[0].Message.Content
+	res.reasoningChars = utf8.RuneCountInString(out.Choices[0].Message.ReasoningContent)
+	res.promptTokens = out.Usage.PromptTokens
+	res.outputTokens = out.Usage.CompletionTokens
+	res.reasoningTokens = out.Usage.CompletionTokensDetails.ReasoningTokens
+	res.cachedTokens = max(out.Usage.PromptCacheHit, out.Usage.PromptTokensDetails.CachedTokens)
+	return res, nil
 }
 
 func redactKey(err error, key string) error {
@@ -215,6 +381,7 @@ func (t *translator) batch(ctx context.Context, before, lines []string, gloss st
 	if err := t.lib.db.QueryRow("SELECT value FROM ai_cache WHERE key=?", key).Scan(&cached); err == nil {
 		var res []string
 		if json.Unmarshal([]byte(cached), &res) == nil && len(res) == len(lines) {
+			job.Logf(ctx, job.LogDebug, "翻译批次（%d 条）命中缓存", len(lines))
 			return res, nil
 		}
 	}
@@ -255,6 +422,7 @@ func (t *translator) batch(ctx context.Context, before, lines []string, gloss st
 		var obj map[string]any
 		if m == "" || json.Unmarshal([]byte(m), &obj) != nil {
 			lastErr = fmt.Errorf("AI 返回的不是 JSON")
+			job.Logf(ctx, job.LogWarn, "第 %d 次尝试：回复不是 JSON，重试。回复开头：%s", attempt+1, logSnippet(reply))
 			continue
 		}
 		res := make([]string, len(lines))
@@ -269,6 +437,7 @@ func (t *translator) batch(ctx context.Context, before, lines []string, gloss st
 		}
 		if missing > len(lines)/10 && attempt < 2 {
 			lastErr = fmt.Errorf("AI 漏译了 %d 条", missing)
+			job.Logf(ctx, job.LogWarn, "第 %d 次尝试：漏译 %d/%d 条，重试", attempt+1, missing, len(lines))
 			continue
 		}
 		raw, _ := json.Marshal(res)
@@ -367,4 +536,13 @@ func (l *Library) glossaryPairs(workID int64) [][2]string {
 		out = append(out, [2]string{it.Src, it.Dst})
 	}
 	return out
+}
+
+// logSnippet shortens a model reply for the developer log.
+func logSnippet(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return s
 }

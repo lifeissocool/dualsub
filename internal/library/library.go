@@ -17,13 +17,16 @@ import (
 )
 
 type AIConfig struct {
-	BaseURL      string  `json:"baseUrl"`
-	Model        string  `json:"model"`
-	APIKey       string  `json:"apiKey"`
-	BatchSize    int     `json:"batchSize"`
-	Concurrency  int     `json:"concurrency"`
-	Temperature  float64 `json:"temperature"`
-	AutoGlossary bool    `json:"autoGlossary"`
+	BaseURL       string  `json:"baseUrl"`
+	Model         string  `json:"model"`
+	FxModel       string  `json:"fxModel"` // empty: reuse Model for AI subtitle effects
+	APIKey        string  `json:"apiKey"`
+	BatchSize     int     `json:"batchSize"`
+	Concurrency   int     `json:"concurrency"`
+	FxConcurrency int     `json:"fxConcurrency"` // AI subtitle effects; shared by all episodes of one task
+	Temperature   float64 `json:"temperature"`
+	AutoGlossary  bool    `json:"autoGlossary"`
+	Thinking      bool    `json:"thinking"` // false: ask hybrid models to skip reasoning (much faster)
 }
 
 type Settings struct {
@@ -38,6 +41,7 @@ type Settings struct {
 	SecondaryLang  string         `json:"secondaryLang"`
 	Style          subtitle.Style `json:"style"`
 	AI             AIConfig       `json:"ai"`
+	DevMode        bool           `json:"devMode"`
 }
 
 func cleanPaths(list []string) []string {
@@ -119,11 +123,18 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	if s.AI.Concurrency > 8 {
 		s.AI.Concurrency = 8
 	}
+	if s.AI.FxConcurrency <= 0 {
+		s.AI.FxConcurrency = 6
+	}
+	if s.AI.FxConcurrency > 16 {
+		s.AI.FxConcurrency = 16
+	}
 	if s.AI.Temperature < 0 || s.AI.Temperature > 1.5 {
 		s.AI.Temperature = 0.3
 	}
 	s.AI.BaseURL = strings.TrimRight(strings.TrimSpace(s.AI.BaseURL), "/")
 	s.AI.Model = strings.TrimSpace(s.AI.Model)
+	s.AI.FxModel = strings.TrimSpace(s.AI.FxModel)
 	return s
 }
 
@@ -136,18 +147,20 @@ func defaultSettings() Settings {
 		SecondaryLang: "eng",
 		Style:         subtitle.DefaultStyle(),
 		AI: AIConfig{
-			BaseURL:      "https://api.openai.com/v1",
-			Model:        "gpt-4o-mini",
-			BatchSize:    40,
-			Concurrency:  2,
-			Temperature:  0.3,
-			AutoGlossary: true,
+			BaseURL:       "https://api.openai.com/v1",
+			Model:         "gpt-4o-mini",
+			BatchSize:     40,
+			Concurrency:   2,
+			FxConcurrency: 6,
+			Temperature:   0.3,
+			AutoGlossary:  true,
 		},
 	}
 }
 
 type Library struct {
 	db          *sql.DB
+	configDir   string
 	roots       []string
 	jobs        *job.Manager
 	onlineCfg   func() online.Config
@@ -185,7 +198,7 @@ func Open(configDir string, roots []string, jobs *job.Manager, onlineCfg func() 
 	} else if len(roots) > 0 {
 		def = filepath.Join(roots[0], "字幕库")
 	}
-	l := &Library{db: db, roots: roots, jobs: jobs, onlineCfg: onlineCfg, defaultRoot: def, packs: map[string]*Pack{}}
+	l := &Library{db: db, configDir: configDir, roots: roots, jobs: jobs, onlineCfg: onlineCfg, defaultRoot: def, packs: map[string]*Pack{}}
 	l.settings = defaultSettings()
 	var raw string
 	if err := db.QueryRow("SELECT value FROM settings WHERE key='settings'").Scan(&raw); err == nil {
@@ -193,6 +206,7 @@ func Open(configDir string, roots []string, jobs *job.Manager, onlineCfg func() 
 	}
 	l.settings = l.settings.normalize(def, roots)
 	l.importLegacyPacks()
+	l.initFxPresets()
 	return l, nil
 }
 
@@ -316,7 +330,7 @@ func LangLabel(l string) string {
 
 var originLabels = map[string]string{
 	"embedded": "内封", "mkv": "内封提取", "assrt": "射手网(伪)", "opensubtitles": "OpenSubtitles", "subdl": "SubDL",
-	"shooter": "射手", "local": "本地导入", "beside": "视频旁", "merge": "合并生成", "ai": "AI 翻译",
+	"shooter": "射手", "local": "本地导入", "beside": "视频旁", "merge": "合并生成", "ai": "AI 翻译", "fx": "特效字幕",
 }
 
 func OriginLabel(o string) string {
@@ -431,6 +445,14 @@ func (l *Library) besidePathFor(ep Episode, lang, ext string) string {
 	}
 	base := strings.TrimSuffix(ep.VideoPath, filepath.Ext(ep.VideoPath))
 	return base + "." + l.Settings().suffixFor(lang) + ext
+}
+
+func (l *Library) besideFxPathFor(ep Episode, lang, ext string) string {
+	if ep.VideoPath == "" {
+		return ""
+	}
+	base := strings.TrimSuffix(ep.VideoPath, filepath.Ext(ep.VideoPath))
+	return base + "." + l.Settings().suffixFor(lang) + ".fx" + ext
 }
 
 func subtitleExt(name string) string {

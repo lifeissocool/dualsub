@@ -50,6 +50,14 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("POST /api/library/translate/run", s.libTranslateRun)
 	m.HandleFunc("POST /api/library/oneclick/plan", s.libOneClickPlan)
 	m.HandleFunc("POST /api/library/oneclick/run", s.libOneClickRun)
+	m.HandleFunc("GET /api/library/fx/presets", s.libFxPresets)
+	m.HandleFunc("POST /api/library/fx/presets", s.libFxPresetSave)
+	m.HandleFunc("POST /api/library/fx/presets/import", s.libFxPresetImport)
+	m.HandleFunc("GET /api/library/fx/presets/export", s.libFxPresetExport)
+	m.HandleFunc("DELETE /api/library/fx/presets/{id}", s.libFxPresetDelete)
+	m.HandleFunc("POST /api/library/fx/plan", s.libFxPlan)
+	m.HandleFunc("POST /api/library/fx/preview", s.libFxPreview)
+	m.HandleFunc("POST /api/library/fx/run", s.libFxRun)
 	m.HandleFunc("GET /api/library/settings", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.lib.PublicSettings()) })
 	m.HandleFunc("PUT /api/library/settings", s.libSaveSettings)
 	m.HandleFunc("POST /api/library/ai/test", s.libAITest)
@@ -500,4 +508,89 @@ func (s *Server) libAITest(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out, err := library.TestAI(ctx, in)
 	reply(w, map[string]any{"reply": out}, err)
+}
+
+func (s *Server) libFxPresets(w http.ResponseWriter, r *http.Request) {
+	view, err := s.lib.ListFxPresets()
+	reply(w, view, err)
+}
+
+func (s *Server) libFxPresetSave(w http.ResponseWriter, r *http.Request) {
+	var req library.FxPresetSaveRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	preset, warns, err := s.lib.SaveFxPreset(req)
+	reply(w, map[string]any{"preset": preset, "warnings": warns}, err)
+}
+
+func (s *Server) libFxPresetDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErr(w, 400, fmt.Errorf("无效的预设 id"))
+		return
+	}
+	err := s.lib.DeleteFxPreset(id)
+	reply(w, map[string]any{"ok": true}, err)
+}
+
+func (s *Server) libFxPresetImport(w http.ResponseWriter, r *http.Request) {
+	var req library.FxImportRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.lib.ImportFxPresets(req)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) libFxPresetExport(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var ids []string
+	if raw := strings.TrimSpace(q.Get("ids")); raw != "" {
+		ids = strings.Split(raw, ",")
+	}
+	customOnly := q.Get("custom") == "1"
+	data, err := s.lib.ExportFxPresets(ids, customOnly)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	name := fmt.Sprintf("dualsub-fx-presets-%s.json", time.Now().Format("20060102-150405"))
+	if len(ids) == 1 && strings.TrimSpace(ids[0]) != "" {
+		name = fmt.Sprintf("fx-preset-%s.json", strings.TrimSpace(ids[0]))
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, name))
+	_, _ = w.Write(data)
+}
+
+func (s *Server) libFxPlan(w http.ResponseWriter, r *http.Request) {
+	var req library.FxRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	plan, err := s.lib.FxPlan(req)
+	reply(w, plan, err)
+}
+
+func (s *Server) libFxPreview(w http.ResponseWriter, r *http.Request) {
+	var req library.FxRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.lib.FxPreview(req)
+	reply(w, res, err)
+}
+
+func (s *Server) libFxRun(w http.ResponseWriter, r *http.Request) {
+	var req library.FxRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	snap, err := s.lib.StartFx(req)
+	reply(w, snap, err)
 }

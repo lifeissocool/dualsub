@@ -20,6 +20,8 @@ type SubBrief struct {
 	ID    int64  `json:"id"`
 	Label string `json:"label"`
 	Cues  int    `json:"cues"`
+	// Bilingual tells the UI whether this subtitle carries two languages (relevant for FX secondary-line settings).
+	Bilingual bool `json:"bilingual"`
 }
 
 type RuleOption struct {
@@ -39,7 +41,7 @@ func brief(s *Sub) *SubBrief {
 			label += "（" + s.Label + "）"
 		}
 	}
-	return &SubBrief{ID: s.ID, Label: label, Cues: s.Cues}
+	return &SubBrief{ID: s.ID, Label: label, Cues: s.Cues, Bilingual: isBilingual(s.Lang)}
 }
 
 func langScore(have, want string) int {
@@ -66,7 +68,7 @@ func pickSub(subs []Sub, slot Slot) *Sub {
 			}
 			continue
 		}
-		if s.Origin == "merge" || langScore(s.Lang, slot.Lang) < 0 {
+		if s.Origin == "merge" || s.Origin == "fx" || langScore(s.Lang, slot.Lang) < 0 {
 			continue
 		}
 		cands = append(cands, s)
@@ -85,7 +87,7 @@ func ruleOptions(all map[int64][]Sub, lang string) []RuleOption {
 	for _, subs := range all {
 		seen := map[string]bool{}
 		for _, s := range subs {
-			if s.Bitmap || s.Origin == "merge" || langScore(s.Lang, lang) < 0 {
+			if s.Bitmap || s.Origin == "merge" || s.Origin == "fx" || langScore(s.Lang, lang) < 0 {
 				continue
 			}
 			k := ruleKey(s)

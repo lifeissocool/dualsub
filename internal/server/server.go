@@ -306,6 +306,18 @@ func (s *Server) handleJobItem(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, fmt.Errorf("not found"))
 		return
 	}
+	if len(parts) == 2 && parts[1] == "log" {
+		entries, dropped, ok := s.jobs.Logs(id)
+		if !ok {
+			writeErr(w, 404, fmt.Errorf("任务不存在"))
+			return
+		}
+		if entries == nil {
+			entries = []job.LogEntry{}
+		}
+		writeJSON(w, map[string]any{"entries": entries, "dropped": dropped})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost {
 		if err := s.jobs.Cancel(id); err != nil {
 			writeErr(w, 404, err)

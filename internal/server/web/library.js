@@ -480,6 +480,7 @@ function renderDetail() {
       <div class="lb-menu-wrap"><button data-act="menu" data-arg="get">获取字幕 ▾</button>${L.menu === "get" ? menu : ""}</div>
       <button data-act="merge">合并双语</button>
       <button data-act="ai">AI 翻译</button>
+      <button data-act="fx">特效字幕</button>
       <div class="lb-menu-wrap"><button data-act="menu" data-arg="more">更多 ▾</button>${L.menu === "more" ? menu : ""}</div>
       <span class="lb-spacer"></span>
       <span class="lb-scope">作用于：${h(scopeText(ids))}${L.selected.size ? ` <button class="link" data-act="clearSel">清除选择</button>` : ""}</span>
@@ -528,9 +529,12 @@ function drawDrawer() {
     const loc = x.kind === "embedded" ? "在视频文件里" : `${x.libPath ? `字幕库：${h(x.libPath)}` : ""}${x.besidePath ? `<br>视频旁：${h(x.besidePath)}` : ""}`;
     let acts = "";
     if (x.kind === "embedded") {
-      acts = x.bitmap ? `<span class="muted">图形字幕，无法提取为文本</span>` : `<button class="sm" data-act="extractOne" data-arg="${x.id}" ${e.missing ? "disabled" : ""}>提取到字幕库</button>`;
+      acts = x.bitmap ? `<span class="muted">图形字幕，无法提取为文本</span>`
+        : `<button class="sm" data-act="extractOne" data-arg="${x.id}" ${e.missing ? "disabled" : ""}>提取到字幕库</button>
+           <button class="sm" data-act="fxOne" data-arg="${x.id}" ${e.missing ? "disabled" : ""}>生成特效字幕</button>`;
     } else {
       acts = `${x.beside ? `<button class="sm" data-act="besideOff" data-arg="${x.id}">从视频旁移除</button>` : `<button class="sm primary" data-act="besideOn" data-arg="${x.id}" ${e.missing || !x.inLibrary ? "disabled" : ""}>放到视频旁</button>`}
+        ${x.origin !== "fx" ? `<button class="sm" data-act="fxOne" data-arg="${x.id}">生成特效字幕</button>` : ""}
         <button class="sm" data-act="previewSub" data-arg="${x.id}">查看内容</button>
         <button class="sm danger" data-act="delSub" data-arg="${x.id}">删除</button>`;
     }
@@ -561,6 +565,7 @@ function drawDrawer() {
         <button class="sm" data-act="epScope" data-arg="import">导入本地文件</button>
         <button class="sm" data-act="epScope" data-arg="merge">合并双语</button>
         <button class="sm" data-act="epScope" data-arg="ai">AI 翻译</button>
+        <button class="sm" data-act="epScope" data-arg="fx">特效字幕</button>
       </div>
     </div>`;
 }
@@ -572,7 +577,12 @@ function openModal(m) {
   $("libModal").classList.remove("hidden");
   drawModal();
 }
+let fxPreviewTimer = null;
+function stopFxPreviewLoop() {
+  if (fxPreviewTimer) { clearTimeout(fxPreviewTimer); fxPreviewTimer = null; }
+}
 function closeModal() {
+  stopFxPreviewLoop();
   M = null;
   $("libModal").classList.add("hidden");
   $("libModal").innerHTML = "";
@@ -589,6 +599,7 @@ function drawModal() {
   </div>`;
   const body = $("libModal").querySelector(".lb-modal-body");
   if (body) body.scrollTop = top;
+  if (M && M.afterDraw) M.afterDraw();
 }
 function baseModal(extra) {
   const st = L.settings || {};
@@ -913,7 +924,7 @@ function openMerge() {
             ${formatSelect()}
           </div>
           ${M.loading && !plan ? `<div class="empty">正在生成计划…</div>` : `<div class="lb-table-wrap"><table><thead><tr><th>集</th><th>主字幕</th><th>副字幕</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>`}
-          <div class="muted">颜色、字号、排列顺序在「设置 → 字幕显示与输出」里调整 <button class="link" data-act="nav" data-arg="settings">去设置</button></div>`,
+          <div class="muted">颜色、字号、排列顺序在「设置 → 字幕显示与输出」里调整 <button class="link" data-act="nav" data-arg="settings/style">去设置</button></div>`,
         foot: `${besideOption()}<span class="lb-spacer"></span><span class="muted">${plan && plan.counts.fill ? `其中 ${plan.counts.fill} 集需要 AI 补齐` : ""}</span><button class="primary" data-act="mrun" ${n && !M.loading ? "" : "disabled"}>开始合并（${n} 集）</button>`,
       };
     },
@@ -962,7 +973,7 @@ function openAI() {
       return {
         title: `AI 翻译 · ${seasonLabel()}`,
         sub: `${h(scopeText(M.scope))}。把单语字幕翻成双语，结果存进字幕库，来源标为 AI。`,
-        body: `<div class="lb-note">接口：${h(ai.baseUrl || "未配置")} · 模型 ${h(ai.model || "未配置")} · 每批 ${ai.batchSize || 40} 条、并发 ${ai.concurrency || 2}，带上下文翻译，按编号回填时间轴，中断后重跑会接着翻 <button class="link" data-act="nav" data-arg="settings">修改</button></div>
+        body: `<div class="lb-note">接口：${h(ai.baseUrl || "未配置")} · 模型 ${h(ai.model || "未配置")} · 每批 ${ai.batchSize || 40} 条、并发 ${ai.concurrency || 2}，带上下文翻译，按编号回填时间轴，中断后重跑会接着翻 <button class="link" data-act="nav" data-arg="settings/ai">修改</button></div>
           ${plan && plan.ready ? `<div class="lb-note warn">${h(plan.ready)}</div>` : ""}
           ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
           <div class="lb-opts">
@@ -997,6 +1008,656 @@ function openAI() {
 async function saveGlossary(items) {
   const clean = items.filter((g) => g.src.trim() && g.dst.trim());
   await libApi(`/works/${L.workId}/glossary`, { items: clean }, "PUT");
+}
+
+// --- 特效字幕 (FX) ---
+const FX_ENTER_OPTS = [
+  ["none", "无动画"],
+  ["fade", "淡入"],
+  ["rise", "上浮进入"],
+  ["drop", "从上落下"],
+  ["slide-left", "从右滑入"],
+  ["slide-right", "从左滑入"],
+  ["pop", "弹出放大"],
+  ["bounce", "弹跳（综艺）"],
+  ["zoom-out", "由大缩小落定（综艺）"],
+  ["spin-in", "旋转进入（综艺）"],
+  ["blur", "模糊渐显"],
+  ["typewriter", "打字机逐字显现"],
+];
+const FX_EXIT_OPTS = [
+  ["none", "无"],
+  ["fade", "淡出"],
+  ["shrink", "缩小消失"],
+];
+const FX_ACCENT_OPTS = [
+  ["none", "无"],
+  ["shake", "抖动"],
+  ["pulse", "放大回弹"],
+  ["flash", "闪白"],
+];
+const FX_PERCHAR_OPTS = [
+  ["none", "关闭"],
+  ["karaoke", "卡拉 OK 填色（\\kf）"],
+  ["highlight", "逐字跳变高亮（\\k）"],
+  ["rainbow", "彩虹字（综艺）"],
+];
+const FX_AI_MODES = [
+  ["director", "AI 导演（推荐）", "AI 逐句挑选入场 / 出场 / 强调动作 / 颜色 / 描边 / 倾斜 / 彩虹字等参数，程序按白名单校验后渲染"],
+  ["assist", "辅助标注", "AI 只判断类型、语气和关键词，动效沿用当前预设"],
+  ["raw", "实验：AI 直写 ASS", "AI 直接写 ASS 特效标签，程序严格校验（禁止绘图、裁剪等），不合格的句子自动回退到预设；效果最自由，但不同播放器表现可能不一致"],
+];
+const FX_AI_STYLES = [
+  ["auto", "自动（按剧情判断）"],
+  ["variety", "综艺花字（活泼大胆）"],
+  ["cinematic", "电影感（克制）"],
+];
+const FX_POS_OPTS = [
+  ["bottom", "底部"],
+  ["top", "顶部"],
+  ["center", "屏幕居中"],
+];
+const FX_SOURCE_LABEL = { builtin: "内置", user: "自定义", file: "来自文件" };
+
+function cloneObj(x) { return JSON.parse(JSON.stringify(x)); }
+
+function isCommonFxFont(font) {
+  const f = String(font || "").trim().toLowerCase();
+  return (L.fxFonts || []).some((x) => x.value.toLowerCase() === f);
+}
+
+async function loadFxPresets() {
+  const d = await libApi("/fx/presets");
+  L.fxPresets = d.presets || [];
+  L.fxFonts = d.fonts || [];
+  renderSettingsFxPresets();
+  return d;
+}
+
+function fxAIModel() {
+  const ai = (L.settings && L.settings.ai) || {};
+  return ai.fxModel || ai.model || "";
+}
+
+function fxSummaryText(cfg) {
+  const b = (cfg && cfg.base) || {};
+  const en = (FX_ENTER_OPTS.find((x) => x[0] === (cfg.enter && cfg.enter.type)) || ["", "无"])[1];
+  const parts = [`${b.font || "默认字体"} · ${b.fontSize || 26}px`, `入场：${en}`];
+  if (cfg.perChar && cfg.perChar.type !== "none") parts.push("逐字特效");
+  if (cfg.useAI) {
+    const mode = cfg.aiMode || "director";
+    parts.push(mode === "assist" ? "AI 标注" : mode === "raw" ? "AI 直写 ASS（实验）" : `AI 导演 · ${((FX_AI_STYLES.find((x) => x[0] === (cfg.aiStyle || "auto")) || ["", "自动"])[1]).replace(/（.*）/, "")}`);
+  }
+  return parts.join(" · ");
+}
+
+function renderSettingsFxPresets() {
+  const box = $("fxPresetsList");
+  if (!box) return;
+  const list = L.fxPresets || [];
+  if (!list.length) {
+    box.innerHTML = `<div class="muted">还没有加载到预设。</div>`;
+    return;
+  }
+  box.innerHTML = list.map((p) => {
+    const srcChip = p.source === "builtin" ? `<span class="chip mute">内置</span>`
+      : p.source === "file" ? `<span class="chip accent">来自文件</span>` : `<span class="chip ok">自定义</span>`;
+    const fontWarn = p.customFont ? `<div class="lb-fx-font-tip">字体「${h(p.config.base.font)}」需播放设备安装支持</div>` : "";
+    const sum = fxSummaryText(p.config);
+    return `<div class="lb-fx-mgmt-card">
+      <div class="lb-fx-preset-top"><strong>${h(p.name)}</strong>${srcChip}</div>
+      ${p.description && p.description !== sum ? `<div class="lb-fx-preset-desc">${h(p.description)}</div>` : ""}
+      <div class="muted" style="font-size:12px">${h(sum)}</div>
+      ${fontWarn}
+      <div class="lb-fx-mgmt-foot">
+        <button type="button" class="sm" data-act="fxExportOne" data-arg="${h(p.id)}">导出 JSON</button>
+        ${p.source !== "builtin" ? `<button type="button" class="sm danger" data-act="fxDelPreset" data-arg="${h(p.id)}" data-title="${h(p.name)}">删除</button>` : `<span class="muted" style="font-size:12px">只读模板</span>`}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function fxLangOptions(cur) {
+  const top = [
+    ["any", "自动（双语优先）"],
+    ["bi", "双语字幕"],
+    ["zh", "简体中文"],
+    ["zh-tw", "繁体中文"],
+    ["en", "英文"],
+  ];
+  return top.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("")
+    + `<optgroup label="其他常用语言">${OTHER_LANGS.map(([v, t]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${t}</option>`).join("")}</optgroup>`;
+}
+
+function setFxPath(cfg, path, val) {
+  const parts = path.split(".");
+  let cur = cfg;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]]) cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = val;
+}
+
+const FX_RAINBOW = ["#FF5A5A", "#FFB347", "#FFE066", "#5CE07A", "#4FC3FF", "#B57BFF"];
+const FX_ANIM_CLASSES = ["fade", "rise", "drop", "slide-left", "slide-right", "pop", "bounce", "zoom-out", "spin-in", "blur"];
+
+function renderFxCueLineHtml(text, cue, cfg, isPrimary) {
+  if (!text) return "";
+  const pcMode = isPrimary ? cue.perChar : (cue.perCharSec || (cfg.perChar.target === "both" ? cfg.perChar.type : "none"));
+  const dur = Math.max(800, (cue.endMs || 2400) - (cue.startMs || 0));
+  if (pcMode === "karaoke" || pcMode === "highlight") {
+    const chars = [...text];
+    const step = Math.max(40, Math.floor((dur * 0.75) / Math.max(1, chars.length)));
+    return chars.map((ch, idx) => `<span class="lb-fx-kara" data-kara-delay="${idx * step}">${h(ch === " " ? "\u00a0" : ch)}</span>`).join("");
+  }
+  if (pcMode === "rainbow") {
+    let k = 0;
+    return [...text].map((ch) => ch.trim() ? `<span style="color:${FX_RAINBOW[k++ % FX_RAINBOW.length]}">${h(ch)}</span>` : "\u00a0").join("");
+  }
+  if (isPrimary && cue.enter === "typewriter") {
+    const chars = [...text];
+    const step = Math.max(35, Math.min(90, Math.floor((dur * 0.6) / Math.max(1, chars.length))));
+    return chars.map((ch, idx) => `<span class="lb-fx-char" style="animation-delay:${idx * step}ms">${h(ch === " " ? "\u00a0" : ch)}</span>`).join("");
+  }
+  const kws = cfg.emphasis && cfg.emphasis.enabled ? ((isPrimary ? cue.keywords : cue.keywordsSec) || []) : [];
+  if (!kws.length) return h(text);
+  let html = h(text);
+  const boost = cue.emphasis >= 2 ? 10 : 0;
+  const scale = Math.max(1, Math.min(1.6, ((cfg.emphasis.keywordScale || 118) + boost) / 100));
+  const kwStyle = `color:${h(cfg.emphasis.keywordColor || "#FFE08A")};font-weight:${cfg.emphasis.keywordBold || boost ? "700" : "inherit"};--fx-kw-scale:${scale}`;
+  kws.forEach((kw) => {
+    const ek = h(kw);
+    if (!ek) return;
+    const pos = html.indexOf(ek);
+    if (pos >= 0) {
+      html = html.slice(0, pos) + `<span class="lb-fx-kw" style="${kwStyle}">${ek}</span>` + html.slice(pos + ek.length);
+    }
+  });
+  return html;
+}
+
+const FX_TONE_SCALE = { shout: 1.14, excited: 1.08, whisper: 0.88, sad: 0.96 };
+
+function paintFxStage() {
+  if (!M || M.kind !== "fx") return;
+  const stage = $("fxStage");
+  if (!stage) return;
+  stopFxPreviewLoop();
+  const list = (M.plan && M.plan.preview && M.plan.preview.length) ? M.plan.preview : [
+    { startMs: 0, endMs: 2600, primary: "是的主厨，我们厨房得再快一点！", secondary: "Yes chef, we need to move faster!", lineType: "dialogue", tone: "shout", keywords: ["快一点"], enter: M.cfg.enter.type, enterMs: M.cfg.enter.ms, exit: M.cfg.exit.type, exitMs: M.cfg.exit.ms, perChar: "none" },
+  ];
+  const idx = ((M.cueIdx || 0) % list.length + list.length) % list.length;
+  M.cueIdx = idx;
+  const cue = { ...list[idx] };
+  const emp = M.cfg.emphasis || {};
+  const toneOn = emp.enabled && emp.toneStyle;
+  const lineType = M.cfg.specialRules ? (cue.lineType || "dialogue") : "dialogue";
+  // Directed / raw cues come fully resolved from the server; otherwise follow the live (unsaved) parameters.
+  const directed = !!(cue.directed || cue.raw);
+  if (!directed) {
+    cue.enter = M.cfg.enter.type;
+    cue.enterMs = M.cfg.enter.ms;
+    cue.exit = M.cfg.exit.type;
+    cue.exitMs = M.cfg.exit.ms;
+    cue.perChar = M.cfg.perChar.type !== "none" && (M.cfg.perChar.target === "primary" || M.cfg.perChar.target === "both" || (M.cfg.perChar.target === "song" && lineType === "song"))
+      ? M.cfg.perChar.type : "none";
+    cue.perCharSec = M.cfg.perChar.type !== "none" && M.cfg.perChar.target === "both" ? M.cfg.perChar.type : "none";
+    cue.scale = toneOn ? Math.round((FX_TONE_SCALE[cue.tone] || 1) * 100) : 100;
+    cue.bold = toneOn && cue.tone === "shout";
+    cue.color = ""; cue.outlineColor = ""; cue.outline = 0; cue.rotate = 0; cue.position = "";
+    // Tone steers the entrance animation (mirrors the backend's toneAnimation).
+    if (toneOn && cue.tone && cue.tone !== "normal" && ["dialogue", "narration", "thought"].includes(lineType) && ["fade", "rise", "pop", "blur"].includes(cue.enter)) {
+      const em = cue.enterMs || 0;
+      if (cue.tone === "shout") { cue.enter = "pop"; cue.enterMs = Math.min(260, Math.max(160, em)); }
+      else if (cue.tone === "excited") { cue.enter = "pop"; cue.enterMs = Math.min(220, Math.max(140, em)); }
+      else if (cue.tone === "whisper") { cue.enter = "blur"; cue.enterMs = Math.max(320, Math.round(em * 1.5)); }
+      else if (cue.tone === "sad") { cue.enter = "fade"; cue.enterMs = Math.max(380, Math.round(em * 1.5)); }
+    }
+    const loud = cue.tone === "shout" || cue.tone === "excited" || cue.emphasis >= 2;
+    cue.accent = M.cfg.accent && M.cfg.accent !== "none" && loud && (lineType === "dialogue" || lineType === "narration") ? M.cfg.accent : "";
+  }
+  if (emp.enabled && emp.keywords && emp.keywords.length) {
+    const merged = [...(cue.keywords || [])];
+    emp.keywords.forEach((kw) => { if (kw && cue.primary.includes(kw) && !merged.includes(kw) && merged.length < 2) merged.push(kw); });
+    cue.keywords = merged;
+    const mergedSec = [...(cue.keywordsSec || [])];
+    emp.keywords.forEach((kw) => { if (kw && (cue.secondary || "").includes(kw) && !mergedSec.includes(kw) && mergedSec.length < 2) mergedSec.push(kw); });
+    cue.keywordsSec = mergedSec;
+  }
+
+  const b = M.cfg.base;
+  const pos = lineType === "title" ? "center" : (cue.position || b.position || "bottom");
+  stage.className = `lb-fx-stage pos-${pos}`;
+  const basePx = Math.max(13, Math.min(34, Math.round((b.fontSize || 26) * 0.72)));
+  const secPx = Math.max(11, basePx - 3);
+  const priScale = Math.max(0.6, Math.min(1.8, (cue.scale || 100) / 100));
+  let priAlpha = 1;
+  if (!directed && toneOn) {
+    if (cue.tone === "whisper") priAlpha = 0.74;
+    if (cue.tone === "sad") priAlpha = 0.8;
+  }
+  const outColor = cue.outlineColor || b.outlineColor || "#000";
+  const outW = cue.outline > 0 ? cue.outline : b.outline;
+  const outlineCss = outW > 0
+    ? `0 0 ${Math.max(1, Math.round(outW))}px ${outColor}, 0 0 ${Math.max(1, Math.round(outW))}px ${outColor}, 0 1px ${Math.max(2, Math.round(outW * 1.4))}px ${outColor}`
+    : (b.shadow > 0 ? `0 1px 3px rgba(0,0,0,0.85)` : "none");
+  const boxBg = b.backBox ? `rgba(0,0,0,${Math.max(0.15, Math.min(0.92, (b.backOpacity || 55) / 100))})` : "transparent";
+  const animCls = FX_ANIM_CLASSES.includes(cue.enter) ? `anim-${cue.enter}` : "";
+  const italic = (lineType === "song" || lineType === "narration" || lineType === "thought") ? "italic" : "normal";
+  if (lineType === "thought") priAlpha = Math.min(priAlpha, 0.7);
+  const priColor = cue.color || b.primaryColor;
+
+  const priDiv = cue.primary ? `<div style="font-family:${h(b.font)},sans-serif;font-size:${Math.round(basePx * priScale)}px;color:${h(priColor)};font-weight:${b.primaryBold || cue.bold ? "700" : "500"};font-style:${italic};opacity:${priAlpha};text-shadow:${outlineCss}">${renderFxCueLineHtml(cue.primary, cue, M.cfg, true)}</div>` : "";
+  const secDiv = cue.secondary ? `<div style="font-family:${h(b.font)},sans-serif;font-size:${Math.round(secPx * Math.min(priScale, 1.3))}px;color:${h(b.secondaryColor)};font-weight:${b.secondaryBold ? "700" : "400"};text-shadow:${outlineCss};margin-top:2px">${renderFxCueLineHtml(cue.secondary, cue, M.cfg, false)}</div>` : "";
+  const inner = b.order === "secondary-first" ? secDiv + priDiv : priDiv + secDiv;
+  const accCls = cue.accent ? `acc-${cue.accent}` : "";
+  const accDelay = (cue.enterMs || 0) + 80;
+
+  stage.innerHTML = `<div class="lb-fx-rot" style="transform:rotate(${cue.rotate || 0}deg)">
+      <div class="lb-fx-box ${animCls}" style="background:${boxBg};--fx-enter:${Math.max(80, cue.enterMs || 180)}ms">
+        <div class="lb-fx-acc ${accCls}" style="animation-delay:${accDelay}ms">${inner}</div>
+      </div>
+    </div>${cue.raw ? `<span class="lb-fx-stage-tag">实验 ASS · 近似预览，以 ASS 片段为准</span>` : cue.directed ? `<span class="lb-fx-stage-tag">AI 导演</span>` : ""}`;
+
+  const hl = (M.cfg.perChar && M.cfg.perChar.highlightColor) || "#66E3FF";
+  stage.querySelectorAll(".lb-fx-kara").forEach((sp) => {
+    const d = Number(sp.dataset.karaDelay) || 0;
+    setTimeout(() => { if (stage.contains(sp)) sp.style.color = hl; }, d);
+  });
+
+  const counter = $("fxCueCounter");
+  if (counter) {
+    const enterLabel = (FX_ENTER_OPTS.find((x) => x[0] === cue.enter) || ["", ""])[1];
+    const bits = [];
+    if (lineType !== "dialogue") bits.push(lineType);
+    if (cue.tone && cue.tone !== "normal") bits.push(cue.tone);
+    if (directed && enterLabel) bits.push(enterLabel);
+    if (cue.accent) bits.push((FX_ACCENT_OPTS.find((x) => x[0] === cue.accent) || ["", cue.accent])[1]);
+    counter.textContent = `预览第 ${idx + 1} / ${list.length} 句${bits.length ? " · " + bits.join(" · ") : ""}`;
+  }
+
+  const stay = Math.max(2200, Math.min(4200, (cue.endMs || 2600) - (cue.startMs || 0)));
+  fxPreviewTimer = setTimeout(() => {
+    if (!M || M.kind !== "fx") return;
+    M.cueIdx = (idx + 1) % list.length;
+    paintFxStage();
+  }, stay);
+}
+
+async function openFx(opts = {}) {
+  try {
+    if (!L.fxPresets || !L.fxPresets.length) await loadFxPresets();
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  const presets = L.fxPresets || [];
+  const def = presets[0] || { id: "clean-fade", name: "简洁淡入", source: "builtin", config: { base: { font: "Source Han Sans SC", fontSize: 26, primaryColor: "#FFFFFF", secondaryColor: "#FFE08A", outlineColor: "#000000", outline: 2, shadow: 1, backBox: false, backOpacity: 55, position: "bottom", marginV: 48, order: "primary-first" }, enter: { type: "fade", ms: 150 }, exit: { type: "fade", ms: 150 }, perChar: { type: "none", target: "primary", highlightColor: "#FFE08A" }, emphasis: { enabled: false, keywordColor: "#FFE08A", keywordScale: 118, keywordBold: true, toneStyle: false, keywords: [] }, specialRules: true, useAI: false } };
+
+  const scope = opts.episodeIds || scopeIds();
+  openModal(baseModal({
+    kind: "fx",
+    scope,
+    subId: opts.subId || 0,
+    subLabel: opts.subLabel || "",
+    lang: "any",
+    rule: "auto",
+    presetId: def.id,
+    presetSource: def.source,
+    saveName: "",
+    customFontMode: !isCommonFxFont(def.config.base.font),
+    cfg: cloneObj(def.config),
+    plan: null,
+    loading: true,
+    cueIdx: 0,
+    showAss: false,
+    assSnippet: "",
+    req() {
+      const p = (L.fxPresets || []).find((x) => x.id === M.presetId);
+      return {
+        episodeIds: M.scope,
+        subId: M.subId || 0,
+        lang: M.lang,
+        rule: M.rule,
+        presetId: M.presetId,
+        presetName: p ? p.name : "自定义特效",
+        config: M.cfg,
+        beside: M.beside,
+      };
+    },
+    async refresh() {
+      M.loading = true; M.err = "";
+      drawModal();
+      const me = M;
+      try {
+        const plan = await libApi("/fx/plan", M.req());
+        if (M !== me) return;
+        M.plan = plan;
+        if (M.showAss) {
+          const pv = await libApi("/fx/preview", M.req());
+          if (M === me) M.assSnippet = pv.ass || "";
+        }
+      } catch (err) {
+        if (M !== me) return;
+        M.plan = null; M.err = err.message;
+      }
+      M.loading = false;
+      drawModal();
+    },
+    pickPreset(id) {
+      const p = (L.fxPresets || []).find((x) => x.id === id);
+      if (!p) return;
+      const prevAI = `${M.cfg.useAI}|${M.cfg.aiMode}|${M.cfg.aiStyle}`;
+      M.presetId = p.id;
+      M.presetSource = p.source;
+      M.saveName = p.source === "user" ? p.name : "";
+      M.cfg = cloneObj(p.config);
+      M.customFontMode = !isCommonFxFont(M.cfg.base.font);
+      if (prevAI !== `${M.cfg.useAI}|${M.cfg.aiMode}|${M.cfg.aiStyle}` || M.showAss) M.refresh();
+      else drawModal();
+    },
+    afterDraw() {
+      paintFxStage();
+    },
+    view() {
+      const plan = M.plan;
+      const b = M.cfg.base;
+      const emp = M.cfg.emphasis || {};
+      const pc = M.cfg.perChar || {};
+      const fonts = L.fxFonts || [];
+      const fontInList = isCommonFxFont(b.font);
+      const useCustomInput = M.customFontMode || !fontInList;
+      const aiMode = M.cfg.aiMode || "director";
+      const aiDirected = M.cfg.useAI && aiMode !== "assist";
+      const n = plan ? (plan.counts.fx || 0) : 0;
+      M.n = n;
+
+      const srcSection = M.subId
+        ? `<div class="lb-opts"><span>已指定源字幕：<span class="lb-subchip">${h(M.subLabel || `#${M.subId}`)}</span></span><button class="sm" data-act="fxClearSub">改为按规则挑选</button></div>`
+        : `<div class="lb-rule-grid">
+            <div class="lb-slot">
+              <div class="lb-slot-head"><strong>源字幕语言</strong></div>
+              <select data-chg="fxsrc" data-k="lang">${fxLangOptions(M.lang)}</select>
+            </div>
+            <div class="lb-slot">
+              <div class="lb-slot-head"><strong>来源优先级</strong></div>
+              <select data-chg="fxsrc" data-k="rule">
+                <option value="auto" ${M.rule === "auto" ? "selected" : ""}>自动挑选（已有双语/外挂优先）</option>
+                ${(plan ? plan.options : []).map((o) => `<option value="${h(o.value)}" ${M.rule === o.value ? "selected" : ""}>${h(o.label)} · ${o.count}/${M.scope.length} 集</option>`).join("")}
+              </select>
+            </div>
+          </div>`;
+
+      const presetCards = (L.fxPresets || []).map((p) => {
+        const badge = `<span class="chip ${p.source === "builtin" ? "mute" : p.source === "file" ? "accent" : "ok"}">${FX_SOURCE_LABEL[p.source] || "自定义"}</span>`;
+        return `<button type="button" class="lb-fx-preset ${p.id === M.presetId ? "active" : ""}" data-act="fxPreset" data-arg="${h(p.id)}">
+          <div class="lb-fx-preset-top"><strong>${h(p.name)}</strong>${badge}</div>
+          <div class="lb-fx-preset-desc">${h(p.description || fxSummaryText(p.config))}</div>
+        </button>`;
+      }).join("");
+
+      // Settings for the secondary (translation) line only matter for bilingual sources.
+      const fxRows = plan ? plan.rows.filter((r) => r.action === "fx" && r.primary) : [];
+      const biN = fxRows.filter((r) => r.primary.bilingual).length;
+      const monoN = fxRows.length - biN;
+      const monoOnly = fxRows.length > 0 && biN === 0;
+      const biNote = !fxRows.length ? ""
+        : monoOnly ? `<div class="lb-note">所选源字幕都是<strong>单语</strong>：副字幕颜色、双语顺序、逐字「主副两行」对它们不生效（已置灰）；单语字幕只使用主字幕的样式、动画和关键词。想要双语特效，请先合并/翻译出双语字幕，或在上面改选双语源。</div>`
+        : monoN > 0 ? `<div class="lb-note">其中 <strong>${monoN}</strong> 集源字幕是单语：这些集只使用主字幕样式，副字幕相关设置只作用于其余 ${biN} 集双语字幕。</div>`
+        : "";
+
+      const aiStatus = M.cfg.useAI && plan ? (
+        plan.ready ? `<div class="lb-note warn">${h(plan.ready)} <button class="link" data-act="nav" data-arg="settings/ai">去配置 AI</button></div>`
+        : plan.allCached ? `<div class="lb-note">已有 AI 标注缓存（共 ${plan.totalBatches} 批），本次生成<strong>不会调用接口</strong>。</div>`
+        : `<div class="lb-note">预计调用 AI <strong>${plan.uncachedBatches}</strong> 批（共 ${plan.cues} 条字幕${plan.totalBatches > plan.uncachedBatches ? `，其中 ${plan.totalBatches - plan.uncachedBatches} 批已命中缓存` : ""}）。标注结果会缓存，换预设或调参数不重复调用。</div>`
+      ) : "";
+
+      const epRows = plan ? plan.rows.map((r) => `<tr>
+          <td>${h(r.code)}</td>
+          <td>${r.primary ? `<span class="lb-subchip">${h(r.primary.label)}</span>` : `<span class="lb-miss">缺</span>`}</td>
+          <td>${r.action === "fx" ? `<span class="chip ok">生成 .fx.ass</span>` : `<span class="chip danger">${h(r.note)}</span>`}</td>
+        </tr>`).join("") : "";
+
+      return {
+        wide: true,
+        title: `特效字幕 · ${seasonLabel()}`,
+        sub: `${h(scopeText(M.scope))}。将普通单语或双语字幕转为带动画的 ASS 特效字幕，作为新字幕入库，原字幕保留不动。`,
+        body: `
+          <div class="lb-section-title">① 选择源字幕 <span class="muted">${plan ? `${n}/${M.scope.length} 集可转换` : "正在检查…"}</span></div>
+          ${srcSection}
+          ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
+
+          <div class="lb-section-title">② 选择预设与调整参数</div>
+          <div class="lb-fx-grid">
+            <div class="lb-fx-presets">${presetCards}</div>
+            <div class="lb-fx-params">
+              <div class="lb-fx-sec">
+                <div class="lb-fx-sec-title"><span>基础样式</span><span class="muted">输出固定为 ASS</span></div>
+                <div class="lb-fx-row2">
+                  <label class="lb-f">字体
+                    <select data-chg="fxfont">
+                      ${fonts.map((f) => `<option value="${h(f.value)}" ${!useCustomInput && f.value.toLowerCase() === String(b.font || "").toLowerCase() ? "selected" : ""}>${h(f.label)}</option>`).join("")}
+                      <option value="__custom__" ${useCustomInput ? "selected" : ""}>自定义字体…</option>
+                    </select>
+                  </label>
+                  <label class="lb-f">字号
+                    <input type="number" min="12" max="96" data-chg="fxcfg" data-t="num" data-k="base.fontSize" value="${b.fontSize || 26}" />
+                  </label>
+                </div>
+                ${useCustomInput ? `<label class="lb-f">自定义字体名
+                    <input spellcheck="false" data-chg="fxcfg" data-k="base.font" value="${h(b.font)}" placeholder="例如 霞鹜文楷 / LXGW WenKai" />
+                  </label>
+                  <div class="lb-fx-font-tip">提示：需要播放设备（电视、盒子、电脑）安装了该字体才能正确显示，否则会回退为播放器的默认字体。</div>` : ""}
+                <div class="lb-fx-row3">
+                  <label class="lb-f">位置
+                    <select data-chg="fxcfg" data-k="base.position">${FX_POS_OPTS.map(([v, t]) => `<option value="${v}" ${b.position === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                  </label>
+                  <label class="lb-f">主字幕颜色
+                    <input type="color" data-chg="fxcfg" data-k="base.primaryColor" value="${h(b.primaryColor || "#ffffff")}" />
+                  </label>
+                  <label class="lb-f">副字幕颜色
+                    <input type="color" data-chg="fxcfg" data-k="base.secondaryColor" value="${h(b.secondaryColor || "#ffe08a")}" ${monoOnly ? "disabled" : ""} />
+                  </label>
+                </div>
+                <div class="lb-fx-row3">
+                  <label class="lb-f">描边粗细
+                    <input type="number" min="0" max="8" step="0.5" data-chg="fxcfg" data-t="float" data-k="base.outline" value="${b.outline ?? 2}" />
+                  </label>
+                  <label class="lb-f">上下边距
+                    <input type="number" min="0" max="240" step="4" data-chg="fxcfg" data-t="num" data-k="base.marginV" value="${b.marginV ?? 48}" />
+                  </label>
+                  <label class="lb-f">双语顺序
+                    <select data-chg="fxcfg" data-k="base.order" ${monoOnly ? "disabled" : ""}>
+                      <option value="primary-first" ${b.order !== "secondary-first" ? "selected" : ""}>主字幕在上</option>
+                      <option value="secondary-first" ${b.order === "secondary-first" ? "selected" : ""}>副字幕在上</option>
+                    </select>
+                  </label>
+                </div>
+                ${biNote}
+                <div class="lb-opts">
+                  <label class="check"><input type="checkbox" data-chg="fxcfg" data-k="base.primaryBold" ${b.primaryBold ? "checked" : ""} /> 主字幕加粗</label>
+                  <label class="check"><input type="checkbox" data-chg="fxcfg" data-k="base.backBox" ${b.backBox ? "checked" : ""} /> 半透明底框</label>
+                  <label class="check"><input type="checkbox" data-chg="fxcfg" data-k="specialRules" ${M.cfg.specialRules ? "checked" : ""} /> 特殊行样式（歌词/音效/标题）</label>
+                </div>
+              </div>
+
+              <div class="lb-fx-sec">
+                <div class="lb-fx-sec-title"><span>入场与出场动画</span><span class="muted">短句自动缩短动画时长</span></div>
+                <div class="lb-fx-row2">
+                  <label class="lb-f">入场效果
+                    <select data-chg="fxcfg" data-k="enter.type">${FX_ENTER_OPTS.map(([v, t]) => `<option value="${v}" ${M.cfg.enter.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                  </label>
+                  <label class="lb-f">入场时长 (ms)
+                    <input type="number" min="50" max="2000" step="20" data-chg="fxcfg" data-t="num" data-k="enter.ms" value="${M.cfg.enter.ms || 150}" ${M.cfg.enter.type === "none" ? "disabled" : ""} />
+                  </label>
+                </div>
+                <div class="lb-fx-row2">
+                  <label class="lb-f">出场效果
+                    <select data-chg="fxcfg" data-k="exit.type">${FX_EXIT_OPTS.map(([v, t]) => `<option value="${v}" ${M.cfg.exit.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                  </label>
+                  <label class="lb-f">出场时长 (ms)
+                    <input type="number" min="50" max="2000" step="20" data-chg="fxcfg" data-t="num" data-k="exit.ms" value="${M.cfg.exit.ms || 150}" ${M.cfg.exit.type === "none" ? "disabled" : ""} />
+                  </label>
+                </div>
+                <label class="lb-f">强调动作（喊叫 / 兴奋 / 重点句入场后触发）
+                  <select data-chg="fxcfg" data-k="accent">${FX_ACCENT_OPTS.map(([v, t]) => `<option value="${v}" ${(M.cfg.accent || "none") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                </label>
+                ${aiDirected ? `<div class="muted" style="font-size:12px">AI 导演模式下，AI 会逐句重新挑选动画和强调动作；这里的设置作为 AI 未覆盖句子的默认值。</div>` : ""}
+              </div>
+
+              <div class="lb-fx-sec">
+                <div class="lb-fx-sec-title"><span>逐字效果与关键词强调</span></div>
+                <div class="lb-fx-row3">
+                  <label class="lb-f">逐字效果
+                    <select data-chg="fxcfg" data-k="perChar.type">${FX_PERCHAR_OPTS.map(([v, t]) => `<option value="${v}" ${pc.type === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                  </label>
+                  <label class="lb-f">作用范围
+                    <select data-chg="fxcfg" data-k="perChar.target" ${pc.type === "none" ? "disabled" : ""}>
+                      <option value="song" ${pc.target === "song" ? "selected" : ""}>仅歌词行</option>
+                      <option value="primary" ${pc.target === "primary" ? "selected" : ""}>主字幕行</option>
+                      <option value="both" ${pc.target === "both" ? "selected" : ""} ${monoOnly ? "disabled" : ""}>主副两行（仅双语）</option>
+                    </select>
+                  </label>
+                  <label class="lb-f">逐字高亮色
+                    <input type="color" data-chg="fxcfg" data-k="perChar.highlightColor" value="${h(pc.highlightColor || "#ffe08a")}" ${pc.type === "none" ? "disabled" : ""} />
+                  </label>
+                </div>
+                <div class="lb-opts">
+                  <label class="check"><input type="checkbox" data-chg="fxcfg" data-k="emphasis.enabled" ${emp.enabled ? "checked" : ""} /> 启用关键词放大变色</label>
+                  <label class="check"><input type="checkbox" data-chg="fxcfg" data-k="emphasis.toneStyle" ${emp.toneStyle ? "checked" : ""} ${emp.enabled ? "" : "disabled"} /> 语气驱动（喊叫弹出放大加粗 / 兴奋弹出 / 耳语虚化淡入 / 悲伤缓慢淡入变暗）</label>
+                  <label class="check">强调色 <input type="color" data-chg="fxcfg" data-k="emphasis.keywordColor" value="${h(emp.keywordColor || "#ff6b8b")}" ${emp.enabled ? "" : "disabled"} /></label>
+                </div>
+                ${emp.enabled ? `<label class="lb-f">手动关键词（逗号分隔，句中出现时高亮，每句最多 2 个）
+                  <input spellcheck="false" data-chg="fxkw" value="${h((emp.keywords || []).join("，"))}" placeholder="例如：主厨，快跑，小心" />
+                </label>` : ""}
+              </div>
+
+              <div class="lb-fx-sec">
+                <div class="lb-fx-sec-title"><span>③ AI 特效（可选）</span></div>
+                <label class="check"><input type="checkbox" data-chg="fxai" ${M.cfg.useAI ? "checked" : ""} /> 启用 AI：结合上下文、台词节奏和双语对照逐句设计特效</label>
+                ${M.cfg.useAI ? `<div class="muted" style="font-size:12px">使用模型：<strong>${h(fxAIModel() || "未配置")}</strong> <button class="link" data-act="nav" data-arg="settings/ai">更换</button></div>` : ""}
+                ${M.cfg.useAI ? `<div class="lb-fx-aimodes">
+                  ${FX_AI_MODES.map(([v, t, d]) => `<label class="lb-fx-aimode ${aiMode === v ? "active" : ""} ${v === "raw" ? "exp" : ""}">
+                    <input type="radio" name="fxAiMode" data-chg="fxaiopt" data-k="aiMode" value="${v}" ${aiMode === v ? "checked" : ""} />
+                    <span><strong>${t}</strong><span class="muted">${d}</span></span>
+                  </label>`).join("")}
+                </div>
+                ${aiMode === "director" ? `<label class="lb-f">导演风格
+                  <select data-chg="fxaiopt" data-k="aiStyle">${FX_AI_STYLES.map(([v, t]) => `<option value="${v}" ${(M.cfg.aiStyle || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+                </label>` : ""}
+                ${aiMode === "raw" ? `<div class="lb-note warn">实验模式：AI 生成的 ASS 标签只允许淡入淡出、移动、缩放、旋转、颜色、描边、模糊与 \\t 动画，禁止绘图/裁剪/卡拉 OK 标签，时间会被限制在句子时长内；校验失败的句子自动回退到当前预设。网页预览只能近似显示，请以「查看 ASS 片段」和播放器实际效果为准。</div>` : ""}
+                <div class="muted" style="font-size:12px">${aiMode === "assist" ? "语气会驱动入场动画与字号（需勾选「语气驱动」），关键词需开启「关键词放大变色」才会高亮。" : "关键词高亮需开启「关键词放大变色」。"}单语字幕只处理主行。不同模式和风格分别缓存，切换后首次生成需要重新调用 AI。</div>` : ""}
+                ${aiStatus}
+              </div>
+
+              <div class="lb-fx-sec">
+                <div class="lb-dir-row">
+                  <input spellcheck="false" data-inp="mset" data-k="saveName" value="${h(M.saveName)}" placeholder="输入名称，将当前参数保存为自定义预设" />
+                  <div class="lb-pager-btns">
+                    ${M.presetSource === "user" ? `<button type="button" class="sm" data-act="fxUpdatePreset">更新当前预设</button>` : ""}
+                    <button type="button" class="sm" data-act="fxSavePreset">另存为预设</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="lb-section-title" style="margin-top:4px">
+            <span>④ 效果预览 <span class="muted">近似预览，循环播放示例句</span></span>
+            <div class="lb-pager-btns">
+              <span id="fxCueCounter" class="muted" style="align-self:center;margin-right:4px"></span>
+              <button type="button" class="sm" data-act="fxPrevCue">上一句</button>
+              <button type="button" class="sm" data-act="fxReplayCue">重播</button>
+              <button type="button" class="sm" data-act="fxNextCue">下一句</button>
+              <button type="button" class="sm" data-act="fxToggleAss">${M.showAss ? "隐藏 ASS 片段" : "查看 ASS 片段"}</button>
+            </div>
+          </div>
+          <div id="fxStage" class="lb-fx-stage"></div>
+          ${M.showAss && M.assSnippet ? `<pre class="lb-preview" style="max-height:160px;font-size:11px">${h(M.assSnippet)}</pre>` : ""}
+
+          <details style="margin-top:4px">
+            <summary class="muted" style="cursor:pointer;font-size:13px">展开各集源字幕明细（${n}/${M.scope.length} 集）</summary>
+            <div class="lb-table-wrap" style="margin-top:6px"><table><thead><tr><th>集</th><th>选中源字幕</th><th>操作</th></tr></thead><tbody>${epRows}</tbody></table></div>
+          </details>`,
+        foot: `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（额外保存为 .fx.ass，不替换普通字幕）</label>
+          <span class="lb-spacer"></span>
+          <button class="primary" data-act="mrun" ${n && !M.loading && !(M.cfg.useAI && plan && plan.ready) ? "" : "disabled"}>生成特效字幕（${n} 集）</button>`,
+      };
+    },
+    run() {
+      runTask(libApi("/fx/run", M.req()), `开始生成特效字幕（${M.n} 集）`);
+    },
+  }));
+  M.refresh();
+}
+
+function openFxImportModal() {
+  openModal({
+    kind: "fxImport",
+    json: "",
+    conflict: "copy",
+    dry: null,
+    err: "",
+    loading: false,
+    async check() {
+      if (!M.json.trim()) { M.err = "请先选择 JSON 文件或粘贴预设包内容"; drawModal(); return; }
+      M.loading = true; M.err = "";
+      drawModal();
+      try {
+        M.dry = await libApi("/fx/presets/import", { json: M.json, dryRun: true, conflict: M.conflict });
+      } catch (err) {
+        M.dry = null; M.err = err.message;
+      }
+      M.loading = false;
+      drawModal();
+    },
+    view() {
+      const dry = M.dry;
+      const actLabel = { add: ["新增", "ok"], copy: ["另存副本", "accent"], overwrite: ["覆盖同名", "warn"] };
+      const items = dry ? dry.items.map((it) => `<tr>
+          <td><strong>${h(it.name)}</strong><div class="muted">${h(it.description || it.id)}</div></td>
+          <td>${h(it.font)}${it.customFont ? ` <span class="chip warn">需设备支持</span>` : ""}</td>
+          <td><span class="chip ${(actLabel[it.action] || actLabel.add)[1]}">${(actLabel[it.action] || actLabel.add)[0]}</span></td>
+        </tr>`).join("") : "";
+      const warns = dry && dry.warnings && dry.warnings.length
+        ? `<div class="lb-fx-font-tip">${dry.warnings.map((w) => `<div>• ${h(w)}</div>`).join("")}</div>` : "";
+      return {
+        title: "导入特效预设包（JSON）",
+        sub: "只导入样式与动效参数（schema=dualsub-fx-preset），不包含可执行代码或原始 ASS 标签；内置预设不会被覆盖。",
+        body: `
+          <div class="lb-opts">
+            <label class="sm" style="border:1px solid var(--line);border-radius:8px;padding:5px 10px;cursor:pointer">
+              选择本地 .json 文件 <input type="file" accept=".json,application/json" data-chg="fxJsonFile" style="display:none" />
+            </label>
+            <button type="button" class="sm" data-act="fxDryImport">校验预览</button>
+            ${dry && dry.conflicts > 0 ? `<span class="lb-field">同名自定义预设处理
+              <select data-chg="fxConflict">
+                <option value="copy" ${M.conflict === "copy" ? "selected" : ""}>另存为副本（推荐）</option>
+                <option value="overwrite" ${M.conflict === "overwrite" ? "selected" : ""}>覆盖已有自定义预设</option>
+              </select></span>` : ""}
+          </div>
+          <textarea class="lb-fx-textarea" data-inp="mset" data-k="json" spellcheck="false" placeholder='粘贴预设包 JSON，例如 {"schema":"dualsub-fx-preset","version":1,"presets":[...]}'>${h(M.json)}</textarea>
+          ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
+          ${warns}
+          ${dry ? `<div class="lb-table-wrap"><table><thead><tr><th>预设</th><th>字体</th><th>导入方式</th></tr></thead><tbody>${items}</tbody></table></div>` : ""}`,
+        foot: `<span class="muted">${dry ? `校验通过，共 ${dry.items.length} 套预设` : "建议先点「校验预览」核对"}</span>
+          <span class="lb-spacer"></span>
+          <button class="primary" data-act="mrun" ${M.json.trim() && !M.loading ? "" : "disabled"}>确认导入</button>`,
+      };
+    },
+    async run() {
+      try {
+        const res = await libApi("/fx/presets/import", { json: M.json, dryRun: false, conflict: M.conflict });
+        await loadFxPresets();
+        closeModal();
+        toast(`已导入 ${res.saved} 套特效预设`);
+      } catch (err) {
+        M.err = err.message;
+        drawModal();
+      }
+    },
+  });
 }
 
 function openGlossary() {
@@ -1265,7 +1926,7 @@ function openOneClick() {
         ? `<div class="lb-note">在线字幕包：${plan.online.map((o) => `${isMovie() ? "" : `S${pad2(o.season)} `}${h(providerLabel(o.provider))} · ${h(o.title)}${o.lang ? `（${h(o.lang)}）` : ""}${o.more ? `，另有 ${o.more} 个备选` : ""}`).join("；")}。包里没有现成的${h(pair)}时，会用包里的两份单语合并。</div>`
         : "";
       const warns = plan && plan.warnings && plan.warnings.length ? `<div class="lb-note warn">${plan.warnings.map(h).join("；")}</div>` : "";
-      const aiWarn = plan && plan.aiReady ? `<div class="lb-note warn">${h(plan.aiReady)} <button class="link" data-act="nav" data-arg="settings">去设置</button></div>` : "";
+      const aiWarn = plan && plan.aiReady ? `<div class="lb-note warn">${h(plan.aiReady)} <button class="link" data-act="nav" data-arg="settings/ai">去设置</button></div>` : "";
       return {
         title: `一键双语 · ${seasonLabel()}`,
         sub: `${h(scopeText(M.scope))}。目标是设置里的主字幕 + 副字幕：<strong>${h(pair)}</strong>。每集按顺序找最省事的办法：已有 → 合并现有字幕 → 在线下载 → AI 翻译。`,
@@ -1302,9 +1963,104 @@ async function previewSub(id) {
   }
 }
 
+// ---------- developer mode: task log ----------
+
+const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
+const LOG_LEVEL_LABEL = { debug: "调试", info: "信息", warn: "警告", error: "错误" };
+
+function logTime(t) {
+  const d = new Date(t);
+  return `${d.toLocaleTimeString("zh-CN", { hour12: false })}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+}
+
+function jobLogText(entries) {
+  return entries.map((e) => `${logTime(e.time)} [${LOG_LEVEL_LABEL[e.level] || e.level}]${e.item ? ` [${e.item}]` : ""} ${e.msg}`).join("\n");
+}
+
+function openJobLog(jobId) {
+  const job = L.jobs.get(jobId);
+  openModal({
+    kind: "jobLog",
+    jobId,
+    entries: [],
+    dropped: 0,
+    level: "debug",
+    item: "",
+    q: "",
+    stick: true,
+    err: "",
+    loaded: false,
+    timer: null,
+    visible() {
+      const min = LOG_LEVELS[M.level] || 0;
+      const q = M.q.trim().toLowerCase();
+      return M.entries.filter((e) => (LOG_LEVELS[e.level] ?? 1) >= min
+        && (!M.item || e.item === M.item || (M.item === "__job" && !e.item))
+        && (!q || `${e.item || ""} ${e.msg}`.toLowerCase().includes(q)));
+    },
+    async load() {
+      const me = M;
+      try {
+        const d = await api(`/api/jobs/${jobId}/log`);
+        if (M !== me) return;
+        const body = $("libModal").querySelector(".lb-modal-body");
+        M.stick = !M.loaded || !body || body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+        M.entries = d.entries || [];
+        M.dropped = d.dropped || 0;
+        M.err = "";
+      } catch (err) {
+        if (M !== me) return;
+        M.err = err.message;
+      }
+      M.loaded = true;
+      drawModal();
+      const j = L.jobs.get(jobId);
+      if (j && (j.status === "running" || j.status === "queued")) {
+        M.timer = setTimeout(() => { if (M === me) M.load(); }, 1500);
+      }
+    },
+    afterDraw() {
+      if (!M.stick) return;
+      const body = $("libModal").querySelector(".lb-modal-body");
+      if (body) body.scrollTop = body.scrollHeight;
+    },
+    view() {
+      const items = [...new Set(M.entries.map((e) => e.item).filter(Boolean))];
+      const rows = M.visible();
+      const counts = { warn: 0, error: 0 };
+      M.entries.forEach((e) => { if (counts[e.level] !== undefined) counts[e.level]++; });
+      const j = L.jobs.get(jobId) || job || {};
+      const running = j.status === "running" || j.status === "queued";
+      const lines = rows.map((e) => `<div class="lb-log-line lv-${h(e.level)}"><span class="t">${logTime(e.time)}</span><span class="lv">${LOG_LEVEL_LABEL[e.level] || h(e.level)}</span>${e.item ? `<span class="it" title="${h(e.item)}">${h(e.item)}</span>` : `<span class="it muted">任务</span>`}<span class="m">${h(e.msg)}</span></div>`).join("");
+      return {
+        wide: true,
+        title: `任务日志 · ${j.title || jobId}`,
+        sub: `${running ? "运行中，每 1.5 秒自动刷新。" : "任务已结束。"}共 ${M.entries.length} 条${counts.warn ? `，<span style="color:#b26a00">警告 ${counts.warn}</span>` : ""}${counts.error ? `，<span style="color:var(--danger)">错误 ${counts.error}</span>` : ""}${M.dropped ? `，中间 ${M.dropped} 条较早记录已省略` : ""}。日志只保存在内存里，重启服务后清空。`,
+        body: `<div class="lb-log-bar">
+            <select data-chg="joblog" data-k="level">
+              ${[["debug", "全部级别"], ["info", "信息及以上"], ["warn", "只看警告和错误"], ["error", "只看错误"]].map(([v, t]) => `<option value="${v}" ${M.level === v ? "selected" : ""}>${t}</option>`).join("")}
+            </select>
+            <select data-chg="joblog" data-k="item">
+              <option value="">全部条目</option>
+              <option value="__job" ${M.item === "__job" ? "selected" : ""}>仅任务级</option>
+              ${items.map((it) => `<option value="${h(it)}" ${M.item === it ? "selected" : ""}>${h(it)}</option>`).join("")}
+            </select>
+            <input data-chg="joblog" data-k="q" value="${h(M.q)}" placeholder="筛选关键字，回车生效" spellcheck="false" />
+          </div>
+          ${M.err ? `<div class="lb-note warn">${h(M.err)}</div>` : ""}
+          <div class="lb-log">${lines || `<div class="muted" style="padding:12px">${M.loaded ? "没有符合条件的日志" : "正在读取…"}</div>`}</div>`,
+        foot: `<span class="muted">AI 请求会记录模型、参数、耗时和 token 用量；不记录 API Key。</span><span class="lb-spacer"></span>
+          <button class="sm" data-act="jobLogCopy">复制当前筛选</button>
+          <button class="sm" data-act="jobLogDownload">下载完整日志</button>`,
+      };
+    },
+  });
+  M.load();
+}
+
 // ---------- tasks page ----------
 
-const JOB_KIND = { scan: "扫描", extract: "提取", import: "入库", merge: "合并", translate: "AI 翻译", oneclick: "一键双语" };
+const JOB_KIND = { scan: "扫描", extract: "提取", import: "入库", merge: "合并", translate: "AI 翻译", oneclick: "一键双语", fx: "特效字幕" };
 
 function renderTasks() {
   const root = $("page-tasks");
@@ -1321,8 +2077,9 @@ function renderTasks() {
   const pg = paginate(filtered, ts.page, 15);
   ts.page = pg.page;
   const list = pg.slice.map((j) => {
-    const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
     const active = j.status === "running" || j.status === "queued";
+    const partial = active ? j.files.reduce((s, f) => s + (f.status === "running" ? Math.min(1, f.progress || 0) : 0), 0) : 0;
+    const pct = j.total ? Math.min(100, Math.round(((j.done + partial) / j.total) * 100)) : 0;
     const chip = active ? `<span class="chip accent">进行中 ${j.done}/${j.total}</span>`
       : j.status === "done" ? `<span class="chip ok">完成</span>`
       : j.status === "cancelled" ? `<span class="chip mute">已取消</span>` : `<span class="chip danger">${h(j.message)}</span>`;
@@ -1335,7 +2092,7 @@ function renderTasks() {
     }).join("") : `<div class="muted">${h(j.files[0] ? j.files[0].message : "")}</div>`;
     return `<div class="lb-job">
       <div class="lb-job-row"><div><strong>${h(title)}</strong><div class="muted">${JOB_KIND[j.kind] || "转换合并"} · ${new Date(j.createdAt).toLocaleString()}</div></div>
-        <div class="lb-toolbar">${chip}${active ? `<button class="sm" data-act="cancelJob" data-arg="${j.id}">取消</button>` : ""}</div></div>
+        <div class="lb-toolbar">${chip}${(L.settings || {}).devMode ? `<button class="sm" data-act="jobLog" data-arg="${j.id}">日志</button>` : ""}${active ? `<button class="sm" data-act="cancelJob" data-arg="${j.id}">取消</button>` : ""}</div></div>
       <div class="lb-bar"><span style="width:${pct}%"></span></div>
       <div class="lb-job-items">${items}</div>
     </div>`;
@@ -1423,10 +2180,14 @@ function fillSettings(st) {
   const ai = st.ai || {};
   $("aiBase").value = ai.baseUrl || "";
   $("aiModel").value = ai.model || "";
+  $("aiFxModel").value = ai.fxModel || "";
   $("aiKey").value = ai.apiKey || "";
   $("aiBatch").value = ai.batchSize || 40;
   $("aiConc").value = ai.concurrency || 2;
+  $("aiFxConc").value = ai.fxConcurrency || 6;
   $("aiAutoGloss").checked = !!ai.autoGlossary;
+  $("aiThinking").checked = !!ai.thinking;
+  $("setDevMode").checked = !!st.devMode;
   applyStyleToForm(st.style);
   renderStylePreview();
 }
@@ -1446,14 +2207,18 @@ function collectSettings() {
     primaryLang: $("setPrimaryLang").value,
     secondaryLang: $("setSecondaryLang").value,
     style: currentStyle(),
+    devMode: $("setDevMode").checked,
     ai: {
       baseUrl: $("aiBase").value.trim(),
       model: $("aiModel").value.trim(),
+      fxModel: $("aiFxModel").value.trim(),
       apiKey: $("aiKey").value.trim(),
       batchSize: Number($("aiBatch").value) || 40,
       concurrency: Number($("aiConc").value) || 2,
+      fxConcurrency: Number($("aiFxConc").value) || 6,
       temperature: (st.ai && st.ai.temperature) || 0.3,
       autoGlossary: $("aiAutoGloss").checked,
+      thinking: $("aiThinking").checked,
     },
   };
 }
@@ -1492,10 +2257,15 @@ async function loadSettings() {
   $("secondaryLang").value = st.secondaryLang;
   const roots = await api("/api/roots");
   L.roots = roots.roots || [];
+  loadFxPresets().catch(() => {});
 }
 
-["setShowQuick", "setBeside", "setNaming", "setConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiKey", "aiBatch", "aiConc", "aiAutoGloss"].forEach((id) => {
+["setShowQuick", "setBeside", "setNaming", "setConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiFxModel", "aiKey", "aiBatch", "aiConc", "aiFxConc", "aiAutoGloss", "aiThinking", "setDevMode"].forEach((id) => {
   $(id).addEventListener("change", saveSettingsSoon);
+});
+$("setDevMode").addEventListener("change", () => {
+  L.settings = { ...(L.settings || {}), devMode: $("setDevMode").checked };
+  renderTasks();
 });
 $("addMediaRootBtn").onclick = () => {
   const cur = readDirRows("setMediaRoots");
@@ -1529,13 +2299,19 @@ document.addEventListener("stylechange", saveSettingsSoon);
 
 $("aiTestBtn").onclick = async () => {
   const s = collectSettings().ai;
+  const targets = [["翻译模型", s.model]];
+  if (s.fxModel && s.fxModel !== s.model) targets.push(["特效字幕模型", s.fxModel]);
   $("aiTestStatus").textContent = "测试中…";
-  try {
-    const d = await libApi("/ai/test", s);
-    $("aiTestStatus").textContent = `连接正常，模型回复：${d.reply}`;
-  } catch (err) {
-    $("aiTestStatus").textContent = err.message;
+  const lines = [];
+  for (const [label, model] of targets) {
+    try {
+      const d = await libApi("/ai/test", { ...s, model });
+      lines.push(`${label} ${model}：连接正常，回复「${d.reply}」`);
+    } catch (err) {
+      lines.push(`${label} ${model || "（未填写）"}：${err.message}`);
+    }
   }
+  $("aiTestStatus").textContent = lines.join("；");
 };
 
 // ---------- actions ----------
@@ -1574,6 +2350,75 @@ const ACT = {
   import() { L.menu = ""; renderLibrary(); openImport(); },
   merge() { openMerge(); },
   ai() { openAI(); },
+  fx() { openFx(); },
+  fxOne(subId) {
+    const e = L.drawer;
+    const x = e && e.subs.find((s) => s.id === Number(subId));
+    if (!e || !x) return;
+    const epId = e.id;
+    const lbl = `${x.originLabel} · ${x.langLabel}（${x.name}）`;
+    closeDrawer();
+    openFx({ episodeIds: [epId], subId: x.id, subLabel: lbl });
+  },
+  fxClearSub() { if (M && M.kind === "fx") { M.subId = 0; M.subLabel = ""; M.refresh(); } },
+  fxPreset(id) { if (M && M.pickPreset) M.pickPreset(id); },
+  async fxSavePreset() {
+    if (!M || M.kind !== "fx") return;
+    const name = (M.saveName || "").trim() || prompt("新预设名称：", "");
+    if (!name || !name.trim()) return;
+    try {
+      const d = await libApi("/fx/presets", { name: name.trim(), config: M.cfg, asCopy: true });
+      await loadFxPresets();
+      M.presetId = d.preset.id;
+      M.presetSource = "user";
+      M.saveName = d.preset.name;
+      drawModal();
+      toast(`已保存预设「${d.preset.name}」`);
+    } catch (err) { toast(err.message); }
+  },
+  async fxUpdatePreset() {
+    if (!M || M.kind !== "fx" || M.presetSource !== "user") return;
+    const name = (M.saveName || "").trim();
+    if (!name) { toast("请填写预设名称"); return; }
+    try {
+      const d = await libApi("/fx/presets", { id: M.presetId, name, config: M.cfg, asCopy: false });
+      await loadFxPresets();
+      M.saveName = d.preset.name;
+      drawModal();
+      toast(`已更新预设「${d.preset.name}」`);
+    } catch (err) { toast(err.message); }
+  },
+  async fxDelPreset(id, el) {
+    if (!confirm(`确定删除自定义预设「${el.dataset.title}」吗？`)) return;
+    try {
+      await libApi(`/fx/presets/${encodeURIComponent(id)}`, {}, "DELETE");
+      await loadFxPresets();
+      toast("已删除预设");
+    } catch (err) { toast(err.message); }
+  },
+  fxExportOne(id) { location.href = `/api/library/fx/presets/export?ids=${encodeURIComponent(id)}`; },
+  fxExportCustom() {
+    const hasCustom = (L.fxPresets || []).some((p) => p.source !== "builtin");
+    if (!hasCustom) { toast("还没有自定义预设可导出"); return; }
+    location.href = "/api/library/fx/presets/export?custom=1";
+  },
+  fxExportAll() { location.href = "/api/library/fx/presets/export"; },
+  fxImportModal() { openFxImportModal(); },
+  fxDryImport() { if (M && M.check) M.check(); },
+  fxPrevCue() { if (M && M.kind === "fx") { M.cueIdx = (M.cueIdx || 0) - 1; paintFxStage(); } },
+  fxNextCue() { if (M && M.kind === "fx") { M.cueIdx = (M.cueIdx || 0) + 1; paintFxStage(); } },
+  fxReplayCue() { if (M && M.kind === "fx") paintFxStage(); },
+  async fxToggleAss() {
+    if (!M || M.kind !== "fx") return;
+    M.showAss = !M.showAss;
+    if (M.showAss) {
+      try {
+        const pv = await libApi("/fx/preview", M.req());
+        if (M && M.kind === "fx") M.assSnippet = pv.ass || "";
+      } catch (err) { toast(err.message); }
+    }
+    drawModal();
+  },
   oneclick() { openOneClick(); },
   glossary() { L.menu = ""; renderLibrary(); openGlossary(); },
   folderRule() { L.menu = ""; renderLibrary(); openFolderRule(); },
@@ -1683,6 +2528,20 @@ const ACT = {
   async cancelJob(id) {
     try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { toast(err.message); }
   },
+  jobLog(id) { openJobLog(id); },
+  async jobLogCopy() {
+    if (!M || M.kind !== "jobLog") return;
+    try { await navigator.clipboard.writeText(jobLogText(M.visible())); toast("日志已复制"); } catch (err) { toast("复制失败：" + err.message); }
+  },
+  jobLogDownload() {
+    if (!M || M.kind !== "jobLog") return;
+    const blob = new Blob([jobLogText(M.entries)], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `dualsub-task-${M.jobId}.log`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
   close() { closeModal(); },
   mrun() { if (M && M.run) M.run(); },
   msearch() { if (M && M.search) M.search(); },
@@ -1763,6 +2622,84 @@ document.addEventListener("change", (ev) => {
       drawModal();
       break;
     }
+    case "fxsrc": {
+      if (!M || M.kind !== "fx") break;
+      M[el.dataset.k] = val;
+      if (el.dataset.k === "lang") M.rule = "auto";
+      M.refresh();
+      break;
+    }
+    case "fxfont": {
+      if (!M || M.kind !== "fx") break;
+      if (val === "__custom__") {
+        M.customFontMode = true;
+      } else {
+        M.customFontMode = false;
+        M.cfg.base.font = val;
+      }
+      if (M.showAss) M.refresh(); else drawModal();
+      break;
+    }
+    case "fxcfg": {
+      if (!M || M.kind !== "fx") break;
+      let v = val;
+      if (el.dataset.t === "num") v = Number(el.value) || 0;
+      else if (el.dataset.t === "float") v = parseFloat(el.value) || 0;
+      setFxPath(M.cfg, el.dataset.k, v);
+      if (el.dataset.k === "base.font") M.customFontMode = !isCommonFxFont(v);
+      if (M.showAss) M.refresh(); else drawModal();
+      break;
+    }
+    case "fxkw": {
+      if (!M || M.kind !== "fx") break;
+      M.cfg.emphasis.keywords = String(el.value || "").split(/[,，、;；]+/).map((s) => s.trim()).filter(Boolean);
+      if (M.showAss) M.refresh(); else drawModal();
+      break;
+    }
+    case "fxai": {
+      if (!M || M.kind !== "fx") break;
+      M.cfg.useAI = !!el.checked;
+      if (M.cfg.useAI) {
+        // AI results only show up as keyword highlights and tone effects, so make sure those are on.
+        M.cfg.emphasis = M.cfg.emphasis || {};
+        M.cfg.emphasis.enabled = true;
+        M.cfg.emphasis.toneStyle = true;
+        M.cfg.specialRules = true;
+        if (!M.cfg.aiMode) M.cfg.aiMode = "director";
+      }
+      M.refresh();
+      break;
+    }
+    case "fxaiopt": {
+      if (!M || M.kind !== "fx") break;
+      M.cfg[el.dataset.k] = el.value;
+      M.refresh();
+      break;
+    }
+    case "joblog": {
+      if (!M || M.kind !== "jobLog") break;
+      M[el.dataset.k] = el.type === "checkbox" ? el.checked : el.value;
+      M.stick = true;
+      drawModal();
+      break;
+    }
+    case "fxConflict": {
+      if (!M || M.kind !== "fxImport") break;
+      M.conflict = val;
+      M.check();
+      break;
+    }
+    case "fxJsonFile": {
+      if (!M || M.kind !== "fxImport" || !el.files || !el.files[0]) break;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!M || M.kind !== "fxImport") return;
+        M.json = String(reader.result || "");
+        M.check();
+      };
+      reader.readAsText(el.files[0]);
+      break;
+    }
     case "listF": {
       const key = el.dataset.k;
       const st = listState(key);
@@ -1817,9 +2754,11 @@ document.addEventListener("keydown", (ev) => {
 $("libMask").onclick = closeDrawer;
 document.addEventListener("jobupdate", (ev) => onJob(ev.detail));
 document.addEventListener("pagechange", (ev) => {
+  if (ev.detail !== "library" && L.drawer) closeDrawer();
   if (ev.detail === "library") renderLibrary();
   if (ev.detail === "manage") loadManage();
   if (ev.detail === "tasks") renderTasks();
+  if (ev.detail === "settings") loadFxPresets().catch(() => {});
 });
 
 (async function initLibrary() {

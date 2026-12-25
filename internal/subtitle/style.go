@@ -17,6 +17,8 @@ type Style struct {
 	PrimaryBold    bool   `json:"primaryBold"`
 	SecondaryBold  bool   `json:"secondaryBold"`
 	Outline        bool   `json:"outline"`
+	Fade           bool   `json:"fade"`
+	FadeMs         int    `json:"fadeMs"`
 }
 
 var hexColorRe = regexp.MustCompile(`(?i)^#[0-9a-f]{6}$`)
@@ -32,6 +34,8 @@ func DefaultStyle() Style {
 		PrimaryBold:    false,
 		SecondaryBold:  false,
 		Outline:        true,
+		Fade:           false,
+		FadeMs:         200,
 	}
 }
 
@@ -52,6 +56,15 @@ func (s Style) Normalize() Style {
 	}
 	if s.FontSize > 72 {
 		s.FontSize = 72
+	}
+	if s.FadeMs <= 0 {
+		s.FadeMs = d.FadeMs
+	}
+	if s.FadeMs < 50 {
+		s.FadeMs = 50
+	}
+	if s.FadeMs > 1000 {
+		s.FadeMs = 1000
 	}
 	return s
 }
@@ -186,6 +199,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 			end = c.StartMs + 2000
 		}
 		text := assDialogueText(parts, style)
+		if style.Fade {
+			fade := int64(style.FadeMs)
+			if half := (end - c.StartMs) / 2; fade > half {
+				fade = half
+			}
+			if fade > 0 {
+				text = fmt.Sprintf(`{\fad(%d,%d)}`, fade, fade) + text
+			}
+		}
 		styleName := "Primary"
 		if len(parts) == 1 && !parts[0].primary {
 			styleName = "Secondary"

@@ -439,7 +439,11 @@ func (l *Library) importBeside(ep Episode, files []string) int {
 				continue
 			}
 		}
-		s := Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1, Origin: "beside", LibPath: lib, BesidePath: f, Mtime: st.ModTime().Unix()}
+		besideOrigin := "beside"
+		if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(base, ext)), ".fx") {
+			besideOrigin = "fx"
+		}
+		s := Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1, Origin: besideOrigin, LibPath: lib, BesidePath: f, Mtime: st.ModTime().Unix()}
 		l.describeInto(&s, f)
 		if _, err := l.insertSub(s); err == nil {
 			added++

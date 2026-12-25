@@ -31,4 +31,21 @@ func TestFormatASSContainsDialogue(t *testing.T) {
 	if !strings.Contains(got, "Dialogue:") || !strings.Contains(got, "你好") || !strings.Contains(got, "Hello") {
 		t.Fatalf("%s", got)
 	}
+	if strings.Contains(got, `\fad`) {
+		t.Fatalf("fade should be off by default: %s", got)
+	}
+}
+
+func TestFormatASSFade(t *testing.T) {
+	cues := []Cue{
+		{StartMs: 1000, EndMs: 3000, PrimaryText: "长句"},
+		{StartMs: 4000, EndMs: 4200, PrimaryText: "短句"},
+	}
+	got := FormatASS(cues, Style{Format: "ass", Fade: true, FadeMs: 300})
+	if !strings.Contains(got, `{\fad(300,300)}长句`) {
+		t.Fatalf("expected 300ms fade: %s", got)
+	}
+	if !strings.Contains(got, `{\fad(100,100)}短句`) {
+		t.Fatalf("fade should be capped at half the cue duration: %s", got)
+	}
 }

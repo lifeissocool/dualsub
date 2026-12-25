@@ -24,6 +24,14 @@
         <div class="lb-nav-sep"></div>
         <button class="nav-btn hidden" id="navWorkBtn" data-page="work">转换合并（快捷）</button>
         <button class="nav-btn" data-page="settings">设置</button>
+        <div id="setSubNav" class="nav-sub hidden">
+          <button class="nav-sub-btn" data-set="storage">字幕库与目录</button>
+          <button class="nav-sub-btn" data-set="ai">AI 配置</button>
+          <button class="nav-sub-btn" data-set="style">字幕显示与输出</button>
+          <button class="nav-sub-btn" data-set="fx">特效预设</button>
+          <button class="nav-sub-btn" data-set="sources">字幕源</button>
+          <button class="nav-sub-btn" data-set="dev">开发者</button>
+        </div>
       </nav>
       <div class="sidebar-foot muted">日常在「媒体库管理」里按作品处理；按目录批量扫描内封轨仍可用「转换合并（快捷）」。</div>
     </aside>
@@ -136,14 +144,14 @@
       <section id="page-settings" class="page hidden">
         <header class="page-head">
           <div>
-            <h1>设置</h1>
-            <p>改动后自动保存。密钥只保存在本机。</p>
+            <h1 id="setTitle">设置</h1>
+            <p id="setDesc">改动后自动保存。密钥只保存在本机。</p>
           </div>
           <span id="settingsStatus" class="muted"></span>
         </header>
 
         <div class="lb-settings-grid">
-          <section class="card lb-form-card">
+          <section class="card lb-form-card" data-set-sec="storage">
             <h2>字幕库与目录</h2>
             <div class="lb-f">
               <div class="lb-dir-head"><span>媒体库目录（可添加多个）</span><button type="button" class="sm" id="addMediaRootBtn">+ 添加目录</button></div>
@@ -171,34 +179,48 @@
             <p class="muted">修改媒体库或字幕库目录后，到「媒体库管理」点一次「扫描媒体库」。</p>
           </section>
 
-          <section class="card lb-form-card">
-            <h2>AI 翻译</h2>
+          <section class="card lb-form-card" data-set-sec="ai">
+            <h2>接口</h2>
             <div class="lb-note">任何 OpenAI 兼容接口都可以：OpenAI、DeepSeek、通义千问、Kimi，或者 NAS 上的 Ollama（http://NAS地址:11434/v1）。</div>
             <label class="lb-f">接口地址
               <input id="aiBase" spellcheck="false" placeholder="https://api.openai.com/v1" />
             </label>
-            <label class="lb-f">模型
-              <input id="aiModel" spellcheck="false" placeholder="gpt-4o-mini" />
-            </label>
             <label class="lb-f">API Key
               <input id="aiKey" type="password" autocomplete="off" placeholder="未配置" />
             </label>
+            <h2 style="margin-top:8px">模型分配</h2>
             <div class="lb-two">
+              <label class="lb-f">翻译模型
+                <input id="aiModel" spellcheck="false" placeholder="gpt-4o-mini" />
+                <small class="muted">AI 翻译、自动术语表</small>
+              </label>
+              <label class="lb-f">特效字幕模型
+                <input id="aiFxModel" spellcheck="false" placeholder="留空则与翻译模型相同" />
+                <small class="muted">AI 特效字幕（辅助标注 / AI 导演 / 直写 ASS）</small>
+              </label>
+            </div>
+            <p class="muted">特效字幕需要理解剧情并设计动效，建议用推理能力更强的模型；翻译量大，可以用便宜快速的模型。两者共用上面的接口地址和 Key，结果按模型分别缓存。</p>
+            <div class="lb-three">
               <label class="lb-f">每批条数
                 <input id="aiBatch" type="number" min="10" max="100" />
               </label>
-              <label class="lb-f">并发数
+              <label class="lb-f">翻译并发数
                 <input id="aiConc" type="number" min="1" max="8" />
               </label>
+              <label class="lb-f">特效字幕并发数
+                <input id="aiFxConc" type="number" min="1" max="16" />
+              </label>
             </div>
+            <p class="muted">特效字幕的并发由同一任务的所有剧集共用，多集会同时处理。接口报限流（429）时调低即可。</p>
             <label class="check"><input type="checkbox" id="aiAutoGloss" /> 自动为每部剧生成术语表（人名、地名统一译法）</label>
+            <label class="check"><input type="checkbox" id="aiThinking" /> 允许模型深度思考（更慢；默认关闭，按服务商自动发送关闭思考的参数，不支持时自动忽略）</label>
             <div class="row">
               <button id="aiTestBtn" class="primary">测试连接</button>
               <span id="aiTestStatus" class="muted"></span>
             </div>
           </section>
 
-          <section class="card lb-form-card lb-span-2">
+          <section class="card lb-form-card lb-span-2" data-set-sec="style">
             <h2>字幕显示与输出</h2>
             <div class="lb-style-layout">
               <div class="lb-style-fields">
@@ -268,7 +290,10 @@
                   <label class="check"><input type="checkbox" id="stylePrimaryBold" /> 主字幕加粗</label>
                   <label class="check"><input type="checkbox" id="styleSecondaryBold" /> 副字幕加粗</label>
                   <label class="check"><input type="checkbox" id="styleOutline" checked /> ASS 描边</label>
+                  <label class="check"><input type="checkbox" id="styleFade" /> ASS 淡入淡出</label>
+                  <label class="check style-fade-ms">时长 <input id="styleFadeMs" type="number" min="50" max="1000" step="50" value="200" /> ms</label>
                 </div>
+                <p class="muted">淡入淡出只对 ASS 输出生效；SRT 不支持动效。</p>
               </div>
               <div class="lb-style-side">
                 <div class="style-preview" id="stylePreview">
@@ -279,15 +304,34 @@
               </div>
             </div>
           </section>
+
+          <section class="card lb-form-card" data-set-sec="dev">
+            <h2>开发者模式</h2>
+            <label class="check"><input type="checkbox" id="setDevMode" /> 开启开发者模式</label>
+            <p class="muted">开启后，「任务」页每个任务旁会出现「日志」按钮，可以查看执行过程：每一步的进度、每次 AI 请求的模型、参数、耗时、token 用量（含思考 token）、重试和回退原因，以及失败的完整错误。</p>
+            <p class="muted">日志始终在后台记录（只在内存里，每个任务最多 5000 条，重启服务后清空），所以开启前已经跑过的任务也能查看。日志不会记录 API Key。</p>
+          </section>
+
+          <section class="card lb-form-card lb-span-2" id="fxPresetsCard" data-set-sec="fx">
+            <div class="card-head">
+              <div>
+                <h2>特效预设</h2>
+                <p class="muted">普通字幕转 ASS 特效字幕所用的预设模板。可通过导入 JSON 预设包扩展（只含参数，不含可执行代码）。</p>
+              </div>
+              <div class="lb-list-bar">
+                <button type="button" class="sm" data-act="fxImportModal">导入 JSON</button>
+                <button type="button" class="sm" data-act="fxExportCustom">导出自定义预设</button>
+                <button type="button" class="sm" data-act="fxExportAll">导出全部</button>
+              </div>
+            </div>
+            <div id="fxPresetsList" class="lb-fx-preset-mgmt"><div class="muted">正在加载预设…</div></div>
+          </section>
         </div>
 
-        <header class="page-head lb-sub-head">
-          <div>
-            <h2>字幕源</h2>
-            <p>在线搜索用到的字幕网站和密钥。</p>
-          </div>
+        <div data-set-sec="sources">
+        <div class="lb-sub-head row" style="justify-content:flex-end">
           <button id="saveOnlineCfg" class="primary">保存字幕源</button>
-        </header>
+        </div>
         <div id="onlineCfgStatus" class="status-bar">正在读取配置...</div>
         <div class="provider-grid">
           <article class="provider-card">
@@ -342,6 +386,7 @@
             </div>
             <p class="muted">适合文件完整、发行版固定的影片。搜不到时改用片名搜索其他源。</p>
           </article>
+        </div>
         </div>
       </section>
     </div>

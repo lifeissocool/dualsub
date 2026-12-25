@@ -3,6 +3,7 @@ package job
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -96,9 +97,15 @@ type TaskFunc func(ctx context.Context, i int, report Report) (TaskResult, error
 
 // StartTask runs fn for every item sequentially and tracks progress like a regular job.
 func (m *Manager) StartTask(title, kind string, items []TaskItem, fn TaskFunc, onFinish func(Snapshot)) (Snapshot, error) {
+	return m.StartTaskN(title, kind, items, 1, fn, onFinish)
+}
+
+// StartTaskN is StartTask with up to workers items running at the same time.
+func (m *Manager) StartTaskN(title, kind string, items []TaskItem, workers int, fn TaskFunc, onFinish func(Snapshot)) (Snapshot, error) {
 	if len(items) == 0 {
 		return Snapshot{}, fmt.Errorf("没有可处理的项目")
 	}
+	workers = max(1, min(workers, len(items)))
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	ctx, cancel := context.WithCancel(context.Background())
 	files := make([]FileState, len(items))
@@ -107,65 +114,46 @@ func (m *Manager) StartTask(title, kind string, items []TaskItem, fn TaskFunc, o
 	}
 	snap := Snapshot{ID: id, Title: title, Kind: kind, Status: StatusQueued, CreatedAt: time.Now(), Files: files, Total: len(files), Message: "排队中"}
 	m.mu.Lock()
-	m.jobs[id] = &run{snap: snap, cancel: cancel}
+	m.jobs[id] = &run{snap: snap, cancel: cancel, log: &jobLog{}}
 	m.order = append(m.order, id)
 	m.trimLocked()
 	m.mu.Unlock()
 	m.broadcast(snap)
 	go func() {
 		defer cancel()
+		started := time.Now()
+		jl := m.jobLogOf(id)
+		root := withLog(ctx, jl, "")
+		Logf(root, LogInfo, "任务开始：%s（%d 项，同时处理 %d 项）", title, len(items), workers)
 		m.update(id, func(s *Snapshot) { s.Status = StatusRunning; s.Message = "处理中" })
-		for i := range items {
-			if ctx.Err() != nil {
-				m.markCancelled(id)
-				break
-			}
-			m.update(id, func(s *Snapshot) {
-				s.Files[i].Status = StatusRunning
-				s.Files[i].Message = "处理中"
-			})
-			var last time.Time
-			report := func(p float64, msg string) {
-				now := time.Now()
-				if p < 1 && now.Sub(last) < 200*time.Millisecond {
-					return
+		next := make(chan int)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range next {
+					m.runTaskItem(withLog(ctx, jl, items[i].Label), id, i, fn)
 				}
-				last = now
-				m.update(id, func(s *Snapshot) {
-					s.Files[i].Progress = p
-					if msg != "" {
-						s.Files[i].Message = msg
-					}
-				})
-			}
-			res, err := runSafe(ctx, i, report, fn)
-			if err != nil && ctx.Err() != nil {
-				m.markCancelled(id)
-				break
-			}
-			m.update(id, func(s *Snapshot) {
-				s.Done++
-				if err != nil {
-					s.Files[i].Status = StatusError
-					s.Files[i].Error = err.Error()
-					s.Files[i].Message = "失败"
-					return
-				}
-				s.Files[i].Status = StatusDone
-				s.Files[i].Progress = 1
-				s.Files[i].Output = res.Output
-				switch {
-				case res.Message != "":
-					s.Files[i].Message = res.Message
-				case res.Skipped:
-					s.Files[i].Message = "已跳过"
-				default:
-					s.Files[i].Message = "完成"
-				}
-			})
+			}()
 		}
-		if ctx.Err() == nil {
+	feed:
+		for i := range items {
+			select {
+			case next <- i:
+			case <-ctx.Done():
+				break feed
+			}
+		}
+		close(next)
+		wg.Wait()
+		if ctx.Err() != nil {
+			m.markCancelled(id)
+		} else {
 			m.finish(id)
+		}
+		if s, ok := m.Get(id); ok {
+			Logf(root, LogInfo, "任务结束：%s，耗时 %s", s.Message, time.Since(started).Round(100*time.Millisecond))
 		}
 		if onFinish != nil {
 			if s, ok := m.Get(id); ok {
@@ -174,6 +162,75 @@ func (m *Manager) StartTask(title, kind string, items []TaskItem, fn TaskFunc, o
 		}
 	}()
 	return snap, nil
+}
+
+func (m *Manager) runTaskItem(ctx context.Context, id string, i int, fn TaskFunc) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.update(id, func(s *Snapshot) {
+		s.Files[i].Status = StatusRunning
+		s.Files[i].Message = "处理中"
+	})
+	started := time.Now()
+	Logf(ctx, LogInfo, "开始处理")
+	var mu sync.Mutex
+	var last time.Time
+	var lastMsg string
+	report := func(p float64, msg string) {
+		mu.Lock()
+		if msg != "" && msg != lastMsg {
+			lastMsg = msg
+			Logf(ctx, LogDebug, "%s（%.0f%%）", msg, p*100)
+		}
+		now := time.Now()
+		if p < 1 && now.Sub(last) < 200*time.Millisecond {
+			mu.Unlock()
+			return
+		}
+		last = now
+		mu.Unlock()
+		m.update(id, func(s *Snapshot) {
+			s.Files[i].Progress = p
+			if msg != "" {
+				s.Files[i].Message = msg
+			}
+		})
+	}
+	res, err := runSafe(ctx, i, report, fn)
+	elapsed := time.Since(started).Round(100 * time.Millisecond)
+	if err != nil && ctx.Err() != nil {
+		Logf(ctx, LogWarn, "已取消（%s）", elapsed)
+		return
+	}
+	switch {
+	case err != nil:
+		Logf(ctx, LogError, "失败（%s）：%v", elapsed, err)
+	case res.Output != "":
+		Logf(ctx, LogInfo, "完成（%s）：%s → %s", elapsed, firstNonEmpty(res.Message, "完成"), res.Output)
+	default:
+		Logf(ctx, LogInfo, "完成（%s）：%s", elapsed, firstNonEmpty(res.Message, "完成"))
+	}
+	m.update(id, func(s *Snapshot) {
+		s.Done++
+		if err != nil {
+			s.Files[i].Status = StatusError
+			s.Files[i].Error = err.Error()
+			s.Files[i].Message = "失败"
+			return
+		}
+		s.Files[i].Status = StatusDone
+		s.Files[i].Progress = 1
+		s.Files[i].Output = res.Output
+		switch {
+		case res.Message != "":
+			s.Files[i].Message = res.Message
+		case res.Skipped:
+			s.Files[i].Message = "已跳过"
+		default:
+			s.Files[i].Message = "完成"
+		}
+	})
 }
 
 func runSafe(ctx context.Context, i int, report Report, fn TaskFunc) (res TaskResult, err error) {
@@ -236,6 +293,7 @@ func (m *Manager) SetOnline(cfg func() online.Config, lookup func(provider, id s
 type run struct {
 	snap   Snapshot
 	cancel context.CancelFunc
+	log    *jobLog
 }
 
 func NewManager() *Manager {
@@ -299,7 +357,7 @@ func (m *Manager) Start(req Request) (Snapshot, error) {
 		Message:   "排队中",
 	}
 	m.mu.Lock()
-	m.jobs[id] = &run{snap: snap, cancel: cancel}
+	m.jobs[id] = &run{snap: snap, cancel: cancel, log: &jobLog{}}
 	m.order = append(m.order, id)
 	m.trimLocked()
 	m.mu.Unlock()
@@ -327,6 +385,8 @@ func (m *Manager) Cancel(id string) error {
 }
 
 func (m *Manager) execute(ctx context.Context, id string, req Request) {
+	jl := m.jobLogOf(id)
+	Logf(withLog(ctx, jl, ""), LogInfo, "任务开始：转换合并 %d 个文件", len(req.Files))
 	m.update(id, func(s *Snapshot) {
 		s.Status = StatusRunning
 		s.Message = "处理中"
@@ -350,6 +410,10 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			s.Files[i].Phase = "probe"
 			s.Files[i].Message = "正在读取字幕轨"
 		})
+		ctx := withLog(ctx, jl, filepath.Base(path))
+		fileStart := time.Now()
+		Logf(ctx, LogInfo, "开始处理")
+		var lastMsg string
 		opt := media.Options{
 			PrimaryLang:   req.PrimaryLang,
 			SecondaryLang: req.SecondaryLang,
@@ -374,6 +438,10 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			}
 			lastProgress = now
 			lastPct = progress
+			if p.Message != "" && p.Message != lastMsg {
+				lastMsg = p.Message
+				Logf(ctx, LogDebug, "[%s] %s", p.Phase, p.Message)
+			}
 			m.update(id, func(s *Snapshot) {
 				s.Files[i].Phase = p.Phase
 				s.Files[i].Progress = progress
@@ -412,6 +480,7 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 				})
 				return
 			}
+			Logf(ctx, LogError, "失败（%s）：%v", time.Since(fileStart).Round(100*time.Millisecond), err)
 			m.update(id, func(s *Snapshot) {
 				s.Files[i].Status = StatusError
 				s.Files[i].Error = err.Error()
@@ -420,6 +489,7 @@ func (m *Manager) execute(ctx context.Context, id string, req Request) {
 			})
 			continue
 		}
+		Logf(ctx, LogInfo, "完成（%s）：%s", time.Since(fileStart).Round(100*time.Millisecond), firstNonEmpty(res.Output, "已跳过"))
 		m.update(id, func(s *Snapshot) {
 			s.Files[i].Status = StatusDone
 			s.Files[i].Progress = 1
@@ -477,4 +547,13 @@ func cloneSnap(s Snapshot) Snapshot {
 	cp := s
 	cp.Files = append([]FileState(nil), s.Files...)
 	return cp
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

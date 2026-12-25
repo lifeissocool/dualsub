@@ -25,15 +25,39 @@ function toast(message) {
 
 const PAGES = ["library", "manage", "tasks", "work", "settings"];
 
+const SETTING_TABS = {
+  storage: ["字幕库与目录", "媒体库、字幕库目录和视频旁字幕的命名方式。改动后自动保存。"],
+  ai: ["AI 配置", "AI 翻译和 AI 特效字幕共用的接口，可以给两者分别指定模型。改动后自动保存，密钥只保存在本机。"],
+  style: ["字幕显示与输出", "默认语言和双语字幕样式。改动后自动保存。"],
+  fx: ["特效预设", "普通字幕转 ASS 特效字幕所用的预设模板。"],
+  sources: ["字幕源", "在线搜索用到的字幕网站和密钥，修改后点「保存字幕源」。"],
+  dev: ["开发者", "排查问题用的辅助功能。改动后自动保存。"],
+};
+
+function showSettingsTab(tab) {
+  if (!SETTING_TABS[tab]) tab = localStorage.getItem("dualsub.setTab") || "storage";
+  if (!SETTING_TABS[tab]) tab = "storage";
+  localStorage.setItem("dualsub.setTab", tab);
+  document.querySelectorAll("#setSubNav [data-set]").forEach((b) => b.classList.toggle("active", b.dataset.set === tab));
+  document.querySelectorAll("#page-settings [data-set-sec]").forEach((el) => el.classList.toggle("hidden", el.dataset.setSec !== tab));
+  $("setTitle").textContent = SETTING_TABS[tab][0];
+  $("setDesc").textContent = SETTING_TABS[tab][1];
+  return tab;
+}
+
 function showPage(name) {
-  if (!PAGES.includes(name)) name = "library";
+  let [page, sub] = String(name || "").split("/");
+  if (!PAGES.includes(page)) page = "library";
   document.querySelectorAll(".nav-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.page === name);
+    btn.classList.toggle("active", btn.dataset.page === page);
   });
-  PAGES.forEach((p) => $(`page-${p}`).classList.toggle("hidden", p !== name));
-  if (name !== "work") closeOnline();
-  if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
-  document.dispatchEvent(new CustomEvent("pagechange", { detail: name }));
+  PAGES.forEach((p) => $(`page-${p}`).classList.toggle("hidden", p !== page));
+  $("setSubNav").classList.toggle("hidden", page !== "settings");
+  let hash = page;
+  if (page === "settings") hash += "/" + showSettingsTab(sub);
+  if (page !== "work") closeOnline();
+  if (location.hash !== `#${hash}`) history.replaceState(null, "", `#${hash}`);
+  document.dispatchEvent(new CustomEvent("pagechange", { detail: page }));
 }
 
 function openOnlineDrawer() {
@@ -155,6 +179,8 @@ function currentStyle() {
     primaryBold: $("stylePrimaryBold").checked,
     secondaryBold: $("styleSecondaryBold").checked,
     outline: $("styleOutline").checked,
+    fade: $("styleFade").checked,
+    fadeMs: Number($("styleFadeMs").value) || 200,
   };
 }
 
@@ -169,6 +195,9 @@ function applyStyleToForm(style) {
   $("stylePrimaryBold").checked = !!style.primaryBold;
   $("styleSecondaryBold").checked = !!style.secondaryBold;
   $("styleOutline").checked = style.outline !== false;
+  $("styleFade").checked = !!style.fade;
+  if (style.fadeMs) $("styleFadeMs").value = style.fadeMs;
+  $("styleFadeMs").disabled = !style.fade;
 }
 
 function saveStyle() {
@@ -210,12 +239,13 @@ function renderStylePreview() {
 }
 
 function bindStyleControls() {
-  ["styleFormat", "styleOrder", "styleColorEnabled", "stylePrimaryColor", "styleSecondaryColor", "styleFontSize", "stylePrimaryBold", "styleSecondaryBold", "styleOutline"].forEach((id) => {
+  ["styleFormat", "styleOrder", "styleColorEnabled", "stylePrimaryColor", "styleSecondaryColor", "styleFontSize", "stylePrimaryBold", "styleSecondaryBold", "styleOutline", "styleFade", "styleFadeMs"].forEach((id) => {
     $(id).addEventListener("input", () => {
       renderStylePreview();
       if (id === "styleFormat") clearScan();
     });
     $(id).addEventListener("change", () => {
+      if (id === "styleFade") $("styleFadeMs").disabled = !$("styleFade").checked;
       saveStyle();
       renderStylePreview();
       if (id === "styleFormat") clearScan();
@@ -947,6 +977,9 @@ document.querySelectorAll(".seg button").forEach((btn) => {
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.onclick = () => showPage(btn.dataset.page);
+});
+document.querySelectorAll("#setSubNav [data-set]").forEach((btn) => {
+  btn.onclick = () => showPage(`settings/${btn.dataset.set}`);
 });
 $("closeOnlineBtn").onclick = closeOnline;
 $("onlineMask").onclick = closeOnline;

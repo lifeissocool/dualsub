@@ -33,8 +33,16 @@ func (l *Library) PutBeside(id int64) (Sub, error) {
 	if ep.Missing || ep.VideoPath == "" {
 		return s, fmt.Errorf("视频缺失，无法放到视频旁")
 	}
-	target := l.besidePathFor(ep, s.Lang, strings.ToLower(filepath.Ext(s.LibPath)))
+	ext := strings.ToLower(filepath.Ext(s.LibPath))
+	target := l.besidePathFor(ep, s.Lang, ext)
+	if s.Origin == "fx" {
+		target = l.besideFxPathFor(ep, s.Lang, ext)
+	}
 	if s.BesidePath == target && fileExists(target) {
+		// Already ours: refresh the content in case the library file was regenerated.
+		if err := copyDecoded(s.LibPath, target); err != nil {
+			return s, err
+		}
 		return s, nil
 	}
 	occupants, _ := l.subsWhere("beside_path=? AND id<>?", target, s.ID)
@@ -418,7 +426,7 @@ func (l *Library) loadCues(ctx context.Context, ep Episode, subs []Sub, report f
 }
 
 func sortSubsForAuto(subs []Sub) {
-	rank := map[string]int{"embedded": 0, "mkv": 1, "beside": 2, "local": 3, "assrt": 4, "opensubtitles": 5, "subdl": 6, "shooter": 7, "merge": 8, "ai": 9}
+	rank := map[string]int{"embedded": 0, "mkv": 1, "beside": 2, "local": 3, "assrt": 4, "opensubtitles": 5, "subdl": 6, "shooter": 7, "merge": 8, "ai": 9, "fx": 10}
 	sort.SliceStable(subs, func(i, j int) bool {
 		ri, ok := rank[subs[i].Origin]
 		if !ok {

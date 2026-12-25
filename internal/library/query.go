@@ -171,7 +171,11 @@ type EpisodeView struct {
 }
 
 func viewSub(s Sub) SubView {
-	v := SubView{Sub: s, LangLabel: LangLabel(s.Lang), OriginLabel: OriginLabel(s.Origin), Beside: s.BesidePath != "", InLibrary: s.LibPath != ""}
+	originLbl := OriginLabel(s.Origin)
+	if s.Origin == "fx" && s.Label != "" {
+		originLbl = "特效 · " + s.Label
+	}
+	v := SubView{Sub: s, LangLabel: LangLabel(s.Lang), OriginLabel: originLbl, Beside: s.BesidePath != "", InLibrary: s.LibPath != ""}
 	switch {
 	case s.Kind == "embedded":
 		v.Name = fmt.Sprintf("#%d %s", s.TrackNo, s.Label)
