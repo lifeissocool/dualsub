@@ -231,6 +231,7 @@ var (
 	trailingSE = regexp.MustCompile(`(?i)\s*S\d{1,2}E\d{1,3}$`)
 	seasonDir  = regexp.MustCompile(`(?i)^(?:s|season\s*|第)\s*(\d{1,2})\s*季?$`)
 	workDirRe  = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)$`)
+	fxNameRe   = regexp.MustCompile(`\.fx(\.\d+)?$`)
 )
 
 func parseVideo(path string) (title string, year int, tv bool, season, episode int) {
@@ -440,7 +441,7 @@ func (l *Library) importBeside(ep Episode, files []string) int {
 			}
 		}
 		besideOrigin := "beside"
-		if strings.HasSuffix(strings.ToLower(strings.TrimSuffix(base, ext)), ".fx") {
+		if fxNameRe.MatchString(strings.ToLower(strings.TrimSuffix(base, ext))) {
 			besideOrigin = "fx"
 		}
 		s := Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1, Origin: besideOrigin, LibPath: lib, BesidePath: f, Mtime: st.ModTime().Unix()}

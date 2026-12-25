@@ -2300,6 +2300,7 @@ function fillSettings(st) {
   $("setBeside").checked = !!st.besideDefault;
   $("setNaming").value = st.naming;
   $("setConflict").value = st.conflict;
+  $("setFxConflict").value = st.fxConflict || "rename";
   $("setPrimaryLang").value = st.primaryLang;
   $("setSecondaryLang").value = st.secondaryLang;
   const ai = st.ai || {};
@@ -2329,6 +2330,7 @@ function collectSettings() {
     besideDefault: $("setBeside").checked,
     naming: $("setNaming").value,
     conflict: $("setConflict").value,
+    fxConflict: $("setFxConflict").value,
     primaryLang: $("setPrimaryLang").value,
     secondaryLang: $("setSecondaryLang").value,
     style: currentStyle(),
@@ -2385,7 +2387,7 @@ async function loadSettings() {
   loadFxPresets().catch(() => {});
 }
 
-["setShowQuick", "setBeside", "setNaming", "setConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiFxModel", "aiKey", "aiBatch", "aiConc", "aiFxConc", "aiAutoGloss", "aiThinking", "setDevMode"].forEach((id) => {
+["setShowQuick", "setBeside", "setNaming", "setConflict", "setFxConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiFxModel", "aiKey", "aiBatch", "aiConc", "aiFxConc", "aiAutoGloss", "aiThinking", "setDevMode"].forEach((id) => {
   $(id).addEventListener("change", saveSettingsSoon);
 });
 $("setDevMode").addEventListener("change", () => {
@@ -2639,9 +2641,40 @@ const ACT = {
   async besideOff(id) {
     try { await libApi(`/subs/${id}/beside`, {}, "DELETE"); toast("已从视频旁移除，字幕库里的仍保留"); refreshLibrary(); } catch (err) { toast(err.message); }
   },
-  async delSub(id) {
-    if (!confirm("删除这份字幕？字幕库和视频旁的文件都会删除。")) return;
-    try { await libApi(`/subs/${id}`, {}, "DELETE"); toast("已删除"); refreshLibrary(); } catch (err) { toast(err.message); }
+  delSub(id) {
+    const e = L.drawer;
+    const x = e && e.subs.find((s) => s.id === Number(id));
+    if (!x) return;
+    if (!(x.inLibrary && x.beside)) {
+      if (!confirm(x.beside ? "删除这份字幕？视频旁的文件会被删除。" : "删除这份字幕？字幕库里的文件会被删除。")) return;
+      ACT.delSubDo(`${id}:all`);
+      return;
+    }
+    openModal({
+      view() {
+        return {
+          title: "删除字幕",
+          sub: h(x.name),
+          body: `<div class="lb-note">这份字幕同时在字幕库和视频旁，选择要删除的位置：</div>
+            <div class="lb-loc muted" style="margin:8px 0">字幕库：${h(x.libPath)}<br>视频旁：${h(x.besidePath)}</div>
+            <div class="lb-toolbar" style="flex-direction:column;align-items:stretch;gap:8px">
+              <button class="danger" data-act="delSubDo" data-arg="${x.id}:all">全部删除（字幕库和视频旁）</button>
+              <button data-act="delSubDo" data-arg="${x.id}:lib">只删字幕库里的（保留视频旁）</button>
+              <button data-act="delSubDo" data-arg="${x.id}:beside">只删视频旁的（保留字幕库）</button>
+            </div>`,
+          foot: `<span></span><button data-act="close">取消</button>`,
+        };
+      },
+    });
+  },
+  async delSubDo(arg) {
+    const [id, scope] = String(arg).split(":");
+    try {
+      await libApi(`/subs/${id}?scope=${scope}`, {}, "DELETE");
+      if (M) closeModal();
+      toast("已删除");
+      refreshLibrary();
+    } catch (err) { toast(err.message); }
   },
   previewSub(id) { previewSub(Number(id)); },
   extractOne(id) {

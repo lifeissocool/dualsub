@@ -103,6 +103,7 @@ func TestFxPresetsAndBesideIsolation(t *testing.T) {
 	st.AI.BaseURL = srv.URL
 	st.AI.Model = "test-fx-model"
 	st.AI.APIKey = "sk-test"
+	st.FxConflict = "overwrite" // this test regenerates the same effect file and checks the new content
 	if _, err := l.SaveSettings(st); err != nil {
 		t.Fatal(err)
 	}

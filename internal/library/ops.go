@@ -45,17 +45,50 @@ func (l *Library) PutBeside(id int64) (Sub, error) {
 		}
 		return s, nil
 	}
+	if s.Origin == "fx" && l.Settings().FxConflict != "overwrite" {
+		// Effect subtitles never replace an older effect file: this one gets the next free number.
+		if s.BesidePath != "" && fileExists(s.BesidePath) {
+			if err := copyDecoded(s.LibPath, s.BesidePath); err != nil {
+				return s, err
+			}
+			return s, nil
+		}
+		target = l.freeBesidePath(target, s.ID)
+		if err := copyDecoded(s.LibPath, target); err != nil {
+			return s, err
+		}
+		s.BesidePath = target
+		if err := l.setBeside(s.ID, target); err != nil {
+			return s, err
+		}
+		return s, nil
+	}
 	occupants, _ := l.subsWhere("beside_path=? AND id<>?", target, s.ID)
-	if len(occupants) > 0 {
+	// A record without a library copy owns the only copy of that file; treat it like a foreign file.
+	onlyCopy := false
+	for _, o := range occupants {
+		if o.LibPath == "" {
+			onlyCopy = true
+		}
+	}
+	if len(occupants) > 0 && !onlyCopy {
 		for _, o := range occupants {
 			_ = l.setBeside(o.ID, "")
 		}
-	} else if fileExists(target) {
+	} else if onlyCopy || fileExists(target) {
 		switch l.Settings().Conflict {
 		case "skip":
 			return s, fmt.Errorf("视频旁已有同名文件 %s，按设置跳过", filepath.Base(target))
 		case "rename":
-			target = uniquePath(target)
+			target = l.freeBesidePath(target, s.ID)
+		default:
+			for _, o := range occupants {
+				if o.LibPath == "" {
+					_, _ = l.db.Exec("DELETE FROM subtitles WHERE id=?", o.ID)
+				} else {
+					_ = l.setBeside(o.ID, "")
+				}
+			}
 		}
 	}
 	if err := copyDecoded(s.LibPath, target); err != nil {
@@ -69,6 +102,48 @@ func (l *Library) PutBeside(id int64) (Sub, error) {
 		return s, err
 	}
 	return s, nil
+}
+
+// freeBesidePath returns p, or p with the next free number when a file or another subtitle record already uses it.
+func (l *Library) freeBesidePath(p string, selfID int64) string {
+	taken := func(c string) bool {
+		if fileExists(c) {
+			return true
+		}
+		others, _ := l.subsWhere("beside_path=? AND id<>?", c, selfID)
+		return len(others) > 0
+	}
+	if !taken(p) {
+		return p
+	}
+	ext := filepath.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
+	for i := 2; ; i++ {
+		if c := fmt.Sprintf("%s.%d%s", stem, i, ext); !taken(c) {
+			return c
+		}
+	}
+}
+
+// freeLibPath returns p, or p with the next free number when a file or subtitle record already uses it.
+func (l *Library) freeLibPath(p string) string {
+	taken := func(c string) bool {
+		if fileExists(c) {
+			return true
+		}
+		rows, _ := l.subsWhere("lib_path=? LIMIT 1", c)
+		return len(rows) > 0
+	}
+	if !taken(p) {
+		return p
+	}
+	ext := filepath.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
+	for i := 2; ; i++ {
+		if c := fmt.Sprintf("%s.%d%s", stem, i, ext); !taken(c) {
+			return c
+		}
+	}
 }
 
 func uniquePath(p string) string {
@@ -99,13 +174,40 @@ func (l *Library) RemoveBeside(id int64) error {
 	return l.setBeside(s.ID, "")
 }
 
-func (l *Library) DeleteSub(id int64) error {
+// DeleteSub removes a file subtitle. scope is "all" (library and beside, default), "lib" (keep the file beside the
+// video) or "beside" (keep the library file). A scope that would leave nothing behind deletes the whole record.
+func (l *Library) DeleteSub(id int64, scope string) error {
 	s, err := l.getSub(id)
 	if err != nil {
 		return err
 	}
 	if s.Kind != "file" {
 		return fmt.Errorf("内封字幕无法删除")
+	}
+	switch scope {
+	case "beside":
+		if s.BesidePath == "" {
+			return fmt.Errorf("这份字幕没有放到视频旁")
+		}
+		if s.LibPath != "" {
+			return l.RemoveBeside(id)
+		}
+	case "lib":
+		if s.LibPath == "" {
+			return fmt.Errorf("这份字幕不在字幕库里")
+		}
+		if s.BesidePath != "" {
+			_ = os.Remove(s.LibPath)
+			removeEmptyDirs(filepath.Dir(s.LibPath), l.libRootOf(s.LibPath))
+			if _, err := l.db.Exec("UPDATE subtitles SET lib_path='' WHERE id=?", id); err != nil {
+				return err
+			}
+			l.refreshStatus(s.EpisodeID)
+			return nil
+		}
+	case "", "all":
+	default:
+		return fmt.Errorf("未知的删除范围：%s", scope)
 	}
 	l.removeSubFiles(s)
 	if _, err := l.db.Exec("DELETE FROM subtitles WHERE id=?", id); err != nil {
@@ -218,8 +320,12 @@ func (l *Library) storeText(w Work, ep Episode, text, ext, lang, tag string, bes
 	if ext == "" {
 		ext = ".srt"
 	}
+	return l.storeTextAt(w, ep, text, l.libPathFor(w, ep, lang, tag, ext), lang, tag, beside)
+}
+
+// storeTextAt is storeText with an explicit library file path.
+func (l *Library) storeTextAt(w Work, ep Episode, text, lib, lang, tag string, beside bool) (Sub, error) {
 	origin := originOfTag(tag)
-	lib := l.libPathFor(w, ep, lang, tag, ext)
 	if err := os.MkdirAll(filepath.Dir(lib), 0755); err != nil {
 		return Sub{}, err
 	}

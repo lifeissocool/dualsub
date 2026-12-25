@@ -314,7 +314,7 @@ func (s *Server) libDeleteSub(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	reply(w, map[string]any{"ok": true}, s.lib.DeleteSub(id))
+	reply(w, map[string]any{"ok": true}, s.lib.DeleteSub(id, r.URL.Query().Get("scope")))
 }
 
 func (s *Server) libSubText(w http.ResponseWriter, r *http.Request) {

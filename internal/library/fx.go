@@ -737,7 +737,11 @@ func maxIntFx(a, b int) int {
 }
 
 func (l *Library) storeFxSub(w Work, ep Episode, text, lang, presetLabel string, beside bool) (Sub, error) {
-	s, err := l.storeText(w, ep, text, ".ass", lang, "fx", false)
+	lib := l.libPathFor(w, ep, lang, "fx", ".ass")
+	if l.Settings().FxConflict != "overwrite" {
+		lib = l.freeLibPath(lib)
+	}
+	s, err := l.storeTextAt(w, ep, text, lib, lang, "fx", false)
 	if err != nil && s.ID == 0 {
 		return s, err
 	}

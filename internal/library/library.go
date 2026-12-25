@@ -32,18 +32,21 @@ type AIConfig struct {
 }
 
 type Settings struct {
-	MediaRoots     []string       `json:"mediaRoots"`
-	LibRoot        string         `json:"libRoot"`
-	LibRoots       []string       `json:"libRoots"`
-	ShowQuickMerge bool           `json:"showQuickMerge"`
-	BesideDefault  bool           `json:"besideDefault"`
-	Naming         string         `json:"naming"`
-	Conflict       string         `json:"conflict"`
-	PrimaryLang    string         `json:"primaryLang"`
-	SecondaryLang  string         `json:"secondaryLang"`
-	Style          subtitle.Style `json:"style"`
-	AI             AIConfig       `json:"ai"`
-	DevMode        bool           `json:"devMode"`
+	MediaRoots     []string `json:"mediaRoots"`
+	LibRoot        string   `json:"libRoot"`
+	LibRoots       []string `json:"libRoots"`
+	ShowQuickMerge bool     `json:"showQuickMerge"`
+	BesideDefault  bool     `json:"besideDefault"`
+	Naming         string   `json:"naming"`
+	Conflict       string   `json:"conflict"`
+	// FxConflict decides what happens when a generated effect subtitle (.fx.ass) already exists in the library
+	// or beside the video: "rename" keeps the old one and saves the new one with a number, "overwrite" replaces it.
+	FxConflict    string         `json:"fxConflict"`
+	PrimaryLang   string         `json:"primaryLang"`
+	SecondaryLang string         `json:"secondaryLang"`
+	Style         subtitle.Style `json:"style"`
+	AI            AIConfig       `json:"ai"`
+	DevMode       bool           `json:"devMode"`
 }
 
 func cleanPaths(list []string) []string {
@@ -95,6 +98,9 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	case "overwrite", "rename", "skip":
 	default:
 		s.Conflict = "overwrite"
+	}
+	if s.FxConflict != "overwrite" {
+		s.FxConflict = "rename"
 	}
 	if !validSettingLang(s.PrimaryLang) {
 		s.PrimaryLang = "chs"
@@ -148,6 +154,7 @@ func defaultSettings() Settings {
 		BesideDefault: true,
 		Naming:        "code",
 		Conflict:      "overwrite",
+		FxConflict:    "rename",
 		PrimaryLang:   "chs",
 		SecondaryLang: "eng",
 		Style:         subtitle.DefaultStyle(),
