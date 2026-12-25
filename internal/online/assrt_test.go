@@ -1,7 +1,10 @@
 package online
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -45,5 +48,18 @@ func TestAssrtMixedSearchPayload(t *testing.T) {
 	second := resp.Sub.Subs[1]
 	if second.id() != "713031" || second.title() != "怪奇物语 第五季" || !second.bilingual() {
 		t.Fatalf("second=%+v", second)
+	}
+}
+
+func TestAssrtCertMismatch(t *testing.T) {
+	err := x509.HostnameError{Host: "api.makedie.me"}
+	if !assrtCertMismatch(err) {
+		t.Fatal("hostname error should be treated as a certificate mismatch")
+	}
+	if assrtCertMismatch(errors.New("connection reset")) {
+		t.Fatal("plain network errors are not certificate mismatches")
+	}
+	if err := verifyAssrtMirrorCert(tls.ConnectionState{}); err == nil {
+		t.Fatal("empty certificate chain must be rejected")
 	}
 }

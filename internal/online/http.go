@@ -32,6 +32,10 @@ func doBytes(ctx context.Context, req *http.Request) ([]byte, error) {
 }
 
 func doBytesStatus(ctx context.Context, req *http.Request) ([]byte, int, error) {
+	return doBytesStatusWith(ctx, httpClient, req)
+}
+
+func doBytesStatusWith(ctx context.Context, client *http.Client, req *http.Request) ([]byte, int, error) {
 	req = req.WithContext(ctx)
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", userAgent)
@@ -39,7 +43,7 @@ func doBytesStatus(ctx context.Context, req *http.Request) ([]byte, int, error) 
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/json")
 	}
-	res, err := httpClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

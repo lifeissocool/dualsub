@@ -3,6 +3,8 @@ package online
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +14,53 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var assrtHosts = []string{"https://api.assrt.net", "https://api.makedie.me"}
+
+// api.makedie.me is Assrt's official backup host, but it currently presents the
+// *.assrt.net certificate. Keep the backup hostname (SNI api.makedie.me) so
+// networks that block api.assrt.net can still connect, and accept that
+// certificate only when it verifies for api.assrt.net.
+var assrtMirrorClient = &http.Client{
+	Timeout: 45 * time.Second,
+	Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true,
+			VerifyConnection:   verifyAssrtMirrorCert,
+		},
+	},
+}
+
+func verifyAssrtMirrorCert(cs tls.ConnectionState) error {
+	if len(cs.PeerCertificates) == 0 {
+		return fmt.Errorf("Assrt 备用域名没有返回证书")
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range cs.PeerCertificates[1:] {
+		intermediates.AddCert(c)
+	}
+	leaf := cs.PeerCertificates[0]
+	var last error
+	for _, name := range []string{"api.makedie.me", "api.assrt.net", "assrt.net"} {
+		if _, err := leaf.Verify(x509.VerifyOptions{DNSName: name, Intermediates: intermediates}); err == nil {
+			return nil
+		} else {
+			last = err
+		}
+	}
+	if last == nil {
+		return fmt.Errorf("Assrt 备用域名证书无效")
+	}
+	return last
+}
+
+func assrtCertMismatch(err error) bool {
+	var host x509.HostnameError
+	return errors.As(err, &host)
+}
 
 type assrtSearchResp struct {
 	Status int `json:"status"`
@@ -208,24 +254,46 @@ func fetchAssrt(ctx context.Context, cfg Config, id, dir string) ([]FileChoice, 
 func assrtJSON(ctx context.Context, token, path string, dest any) error {
 	var last error
 	for _, host := range assrtHosts {
-		for attempt := 0; attempt < 2; attempt++ {
-			req, err := http.NewRequest(http.MethodGet, host+path, nil)
-			if err != nil {
-				return err
-			}
-			req.Header.Set("Authorization", "Bearer "+token)
-			err = doJSON(ctx, req, dest)
-			if err == nil {
+		err := assrtJSONHost(ctx, httpClient, token, host, path, dest)
+		if err == nil {
+			return nil
+		}
+		last = err
+		if host == "https://api.makedie.me" && assrtCertMismatch(err) {
+			if err = assrtJSONHost(ctx, assrtMirrorClient, token, host, path, dest); err == nil {
 				return nil
 			}
-			last = redactSecret(err, token)
-			if !transientNetErr(err) {
-				break
-			}
+			last = err
 		}
 	}
 	if last == nil {
 		return fmt.Errorf("Assrt 请求失败")
+	}
+	return last
+}
+
+func assrtJSONHost(ctx context.Context, client *http.Client, token, host, path string, dest any) error {
+	var last error
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequest(http.MethodGet, host+path, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		body, _, err := doBytesStatusWith(ctx, client, req)
+		if err == nil {
+			if dest == nil {
+				return nil
+			}
+			if err := jsonUnmarshal(body, dest); err != nil {
+				return fmt.Errorf("解析响应失败: %w", err)
+			}
+			return nil
+		}
+		last = redactSecret(err, token)
+		if !transientNetErr(err) {
+			break
+		}
 	}
 	return last
 }
