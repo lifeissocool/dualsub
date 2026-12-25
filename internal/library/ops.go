@@ -209,13 +209,51 @@ func (l *Library) DeleteSub(id int64, scope string) error {
 	default:
 		return fmt.Errorf("未知的删除范围：%s", scope)
 	}
+	if err := l.deleteSubRecord(s); err != nil {
+		return err
+	}
+	l.cleanupOrphans()
+	return nil
+}
+
+func (l *Library) deleteSubRecord(s Sub) error {
 	l.removeSubFiles(s)
-	if _, err := l.db.Exec("DELETE FROM subtitles WHERE id=?", id); err != nil {
+	if _, err := l.db.Exec("DELETE FROM subtitles WHERE id=?", s.ID); err != nil {
 		return err
 	}
 	l.refreshStatus(s.EpisodeID)
-	l.cleanupOrphans()
 	return nil
+}
+
+// deleteSubScoped applies one delete scope without the orphan cleanup, for bulk deletes.
+// It reports false when the subtitle has nothing in that scope.
+func (l *Library) deleteSubScoped(s Sub, scope string) (bool, error) {
+	switch scope {
+	case "beside":
+		if s.BesidePath == "" {
+			return false, nil
+		}
+		if s.LibPath != "" {
+			return true, l.RemoveBeside(s.ID)
+		}
+	case "lib":
+		if s.LibPath == "" {
+			return false, nil
+		}
+		if s.BesidePath != "" {
+			_ = os.Remove(s.LibPath)
+			removeEmptyDirs(filepath.Dir(s.LibPath), l.libRootOf(s.LibPath))
+			if _, err := l.db.Exec("UPDATE subtitles SET lib_path='' WHERE id=?", s.ID); err != nil {
+				return true, err
+			}
+			l.refreshStatus(s.EpisodeID)
+			return true, nil
+		}
+	case "", "all":
+	default:
+		return false, fmt.Errorf("未知的删除范围：%s", scope)
+	}
+	return true, l.deleteSubRecord(s)
 }
 
 func (l *Library) removeSubFiles(s Sub) {
@@ -237,8 +275,8 @@ func removeEmptyDirs(dir, stop string) {
 	}
 }
 
-// DeleteEpisodeSubs removes every file subtitle of the episodes (library + beside).
-func (l *Library) DeleteEpisodeSubs(ids []int64) (int, error) {
+// DeleteEpisodeSubs removes file subtitles of the episodes. scope: "all" (default), "lib" or "beside".
+func (l *Library) DeleteEpisodeSubs(ids []int64, scope string) (int, error) {
 	eps, err := l.episodesByIDs(ids)
 	if err != nil {
 		return 0, err
@@ -247,9 +285,13 @@ func (l *Library) DeleteEpisodeSubs(ids []int64) (int, error) {
 	for _, e := range eps {
 		subs, _ := l.subsWhere("episode_id=? AND kind='file'", e.ID)
 		for _, s := range subs {
-			l.removeSubFiles(s)
-			_, _ = l.db.Exec("DELETE FROM subtitles WHERE id=?", s.ID)
-			n++
+			done, err := l.deleteSubScoped(s, scope)
+			if err != nil {
+				return n, err
+			}
+			if done {
+				n++
+			}
 		}
 		l.refreshStatus(e.ID)
 	}

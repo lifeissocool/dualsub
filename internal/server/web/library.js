@@ -465,7 +465,7 @@ function renderDetail() {
       <button data-act="export"><span>导出字幕（zip）</span><small>把${h(scopeText(ids))}在字幕库里的文件打包下载</small></button>
       <button data-act="glossary"><span>编辑术语表</span><small>AI 翻译时统一人名、地名的译法</small></button>
       <button data-act="folderRule"><span>设为剧集（按文件夹）</span><small>文件夹里的视频没被认成同一部剧时，手动指定；也可在这里取消</small></button>
-      <button data-act="delEpisodeSubs"><span style="color:var(--danger)">删除字幕</span><small>删除${h(scopeText(ids))}在字幕库和视频旁的所有字幕文件</small></button>
+      <button data-act="delEpisodeSubs"><span style="color:var(--danger)">删除字幕</span><small>删除${h(scopeText(ids))}的字幕文件，可选字幕库、视频旁或全部</small></button>
     </div>` : "";
   return `<section class="card lb-detail">
     <div class="lb-detail-head">
@@ -615,6 +615,38 @@ async function runTask(promise, msg) {
   } catch (err) {
     toast(err.message);
   }
+}
+
+// askDeleteScope asks whether to delete library files, beside-video files or both, then runs fn(scope) -> deleted count.
+function askDeleteScope(title, note, fn) {
+  openModal({
+    running: false,
+    view() {
+      return {
+        title,
+        body: `<div class="lb-note">${h(note)}选择要删除的位置：</div>
+          <div class="lb-toolbar" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:10px">
+            <button class="danger" data-act="delScopeRun" data-arg="all" ${M.running ? "disabled" : ""}>全部删除（字幕库和视频旁）</button>
+            <button data-act="delScopeRun" data-arg="lib" ${M.running ? "disabled" : ""}>只删字幕库里的（保留视频旁）</button>
+            <button data-act="delScopeRun" data-arg="beside" ${M.running ? "disabled" : ""}>只删视频旁的（保留字幕库）</button>
+          </div>`,
+        foot: `<span></span><button data-act="close" ${M.running ? "disabled" : ""}>取消</button>`,
+      };
+    },
+    async runScope(scope) {
+      M.running = true;
+      drawModal();
+      const me = M;
+      try {
+        const n = await fn(scope);
+        if (M === me) closeModal();
+        toast(`已删除 ${n} 份字幕`);
+      } catch (err) {
+        if (M === me) { M.running = false; drawModal(); }
+        toast(err.message);
+      }
+    },
+  });
 }
 
 // --- extract ---
@@ -2561,42 +2593,42 @@ const ACT = {
     if (!ids.length) return;
     location.href = `/api/library/export?ids=${ids.join(",")}`;
   },
-  async delEpisodeSubs() {
+  delEpisodeSubs() {
     L.menu = ""; renderLibrary();
     const ids = scopeIds();
-    if (!confirm(`确定删除「${scopeText(ids)}」在字幕库和视频旁的所有字幕文件吗？内封字幕不受影响。`)) return;
-    try {
-      const d = await libApi("/episodes/delete-subs", { episodeIds: ids });
-      toast(`已删除 ${d.deleted} 份字幕`);
+    if (!ids.length) return;
+    askDeleteScope(`删除「${scopeText(ids)}」的字幕`, "内封字幕不受影响。", async (scope) => {
+      const d = await libApi("/episodes/delete-subs", { episodeIds: ids, scope });
       L.selected.clear();
       refreshLibrary();
-    } catch (err) { toast(err.message); }
+      return d.deleted;
+    });
   },
   clearSel() { L.selected.clear(); renderLibrary(); },
   missExport() {
     const ids = missTargets().map((e) => e.id);
     if (ids.length) location.href = `/api/library/export?ids=${ids.join(",")}`;
   },
-  async missDelete() {
+  missDelete() {
     const ids = (L.missing || []).filter((e) => L.missSel.has(e.id)).map((e) => e.id);
     if (!ids.length) return;
-    if (!confirm(`确定删除这 ${ids.length} 集的字幕吗？视频已经不在了，字幕删除后无法恢复。`)) return;
-    try {
-      const d = await libApi("/episodes/delete-subs", { episodeIds: ids });
-      toast(`已删除 ${d.deleted} 份字幕`);
+    askDeleteScope(`删除这 ${ids.length} 集的字幕`, "视频已经不在了，删除的字幕无法恢复。", async (scope) => {
+      const d = await libApi("/episodes/delete-subs", { episodeIds: ids, scope });
       L.missSel.clear();
       refreshLibrary();
-    } catch (err) { toast(err.message); }
+      return d.deleted;
+    });
   },
-  async manageDelWork(id, el) {
-    if (!confirm(`确定删除「${el.dataset.title}」在字幕库和视频旁的全部字幕文件吗？视频和作品记录会保留，内封字幕不受影响。`)) return;
-    try {
-      const d = await libApi(`/works/${id}/delete-subs`, {});
-      toast(`已删除 ${d.deleted} 份字幕`);
+  manageDelWork(id, el) {
+    const title = el.dataset.title;
+    askDeleteScope(`删除「${title}」的全部字幕`, "视频、作品记录和内封字幕会保留。", async (scope) => {
+      const d = await libApi(`/works/${id}/delete-subs`, { scope });
       await loadManage();
       refreshLibrary();
-    } catch (err) { toast(err.message); }
+      return d.deleted;
+    });
   },
+  delScopeRun(scope) { if (M && M.runScope) M.runScope(scope); },
   manageDelOrphans() {
     const paths = [...L.orphanSel].map((i) => L.manage.orphans[i] && L.manage.orphans[i].path).filter(Boolean);
     deleteOrphans(paths, false);

@@ -353,5 +353,24 @@ func (l *Library) DeleteWorkSubs(workID int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	return l.DeleteEpisodeSubs(ids)
+	return l.DeleteEpisodeSubs(ids, "all")
+}
+
+// DeleteWorkSubsScoped is DeleteWorkSubs limited to the library or beside-video files.
+func (l *Library) DeleteWorkSubsScoped(workID int64, scope string) (int, error) {
+	if _, err := l.getWork(workID); err != nil {
+		return 0, err
+	}
+	eps, err := l.episodesWhere("work_id=?", workID)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int64, 0, len(eps))
+	for _, e := range eps {
+		ids = append(ids, e.ID)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return l.DeleteEpisodeSubs(ids, scope)
 }

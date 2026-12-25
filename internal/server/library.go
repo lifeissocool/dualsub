@@ -207,6 +207,7 @@ func (s *Server) libGlossaryPut(w http.ResponseWriter, r *http.Request) {
 
 type idsReq struct {
 	EpisodeIDs []int64 `json:"episodeIds"`
+	Scope      string  `json:"scope"`
 }
 
 func (s *Server) libDeleteEpisodeSubs(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +215,7 @@ func (s *Server) libDeleteEpisodeSubs(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	n, err := s.lib.DeleteEpisodeSubs(req.EpisodeIDs)
+	n, err := s.lib.DeleteEpisodeSubs(req.EpisodeIDs, req.Scope)
 	reply(w, map[string]any{"deleted": n}, err)
 }
 
@@ -269,7 +270,13 @@ func (s *Server) libDeleteWorkSubs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err)
 		return
 	}
-	n, err := s.lib.DeleteWorkSubs(id)
+	var req struct {
+		Scope string `json:"scope"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &req) {
+		return
+	}
+	n, err := s.lib.DeleteWorkSubsScoped(id, req.Scope)
 	reply(w, map[string]any{"deleted": n}, err)
 }
 

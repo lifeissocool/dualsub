@@ -153,6 +153,41 @@ func TestDeleteSubScopes(t *testing.T) {
 	}
 }
 
+func TestDeleteEpisodeSubsScopes(t *testing.T) {
+	for _, mode := range []string{"lib", "beside", "all"} {
+		t.Run(mode, func(t *testing.T) {
+			l, w, ep, _ := newFxKeepLib(t)
+			both, err := l.storeText(w, ep, "1\n00:00:01,000 --> 00:00:02,000\na\nb\n", ".srt", "bi", "merge", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			libOnly, err := l.storeText(w, ep, "1\n00:00:01,000 --> 00:00:02,000\nc\nd\n", ".srt", "en", "ai", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := l.DeleteWorkSubsScoped(w.ID, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, _ := l.subsWhere("episode_id=? AND kind='file'", ep.ID)
+			switch mode {
+			case "lib":
+				if n != 2 || len(rows) != 1 || rows[0].ID != both.ID || rows[0].LibPath != "" || !fileExists(both.BesidePath) || fileExists(libOnly.LibPath) {
+					t.Fatalf("lib scope: n=%d rows=%+v", n, rows)
+				}
+			case "beside":
+				if n != 1 || len(rows) != 2 || fileExists(both.BesidePath) || !fileExists(both.LibPath) || !fileExists(libOnly.LibPath) {
+					t.Fatalf("beside scope: n=%d rows=%+v", n, rows)
+				}
+			default:
+				if n != 2 || len(rows) != 0 || fileExists(both.LibPath) || fileExists(both.BesidePath) {
+					t.Fatalf("all scope: n=%d rows=%+v", n, rows)
+				}
+			}
+		})
+	}
+}
+
 // A subtitle that only lives beside the video (library copy deleted) must not be left as an empty record when
 // another subtitle wants the same beside name.
 func TestBesideOnlyCopyFollowsConflictSetting(t *testing.T) {
