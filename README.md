@@ -77,7 +77,7 @@ chmod +x scripts/dualsub.sh
 VIDEOS_DIR=/volume1/videos ./scripts/dualsub.sh start
 ```
 
-脚本会构建镜像，并以 `restart: unless-stopped` 在后台运行。默认把宿主机 `/videos` 挂到容器内 `/videos`，端口 `8787`。字幕源配置会挂到项目目录下的 `config/`，也可以用 `DUALSUB_CONFIG_DIR` 改到 NAS 上的固定路径。请把 `VIDEOS_DIR` 改成 NAS 上的实际视频目录。
+脚本会构建镜像，并以 `restart: unless-stopped` 在后台运行。默认把宿主机 `/videos` 挂到容器内 `/videos`，端口 `8787`。配置目录（`online.json` 和 `library.db`）会挂到项目目录下的 `config/`，也可以用 `DUALSUB_CONFIG_DIR` 改到 NAS 上的固定路径；目录不存在时脚本会自动创建。请把 `VIDEOS_DIR` 改成 NAS 上的实际视频目录。
 
 ```bash
 ./scripts/dualsub.sh status

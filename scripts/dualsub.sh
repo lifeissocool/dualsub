@@ -8,10 +8,11 @@
 #   ./scripts/dualsub.sh logs
 #
 # 可覆盖的环境变量:
-#   VIDEOS_DIR   宿主机视频目录，默认 /videos
-#   DUALSUB_PORT 宿主机端口，默认 8787
-#   IMAGE_NAME   镜像名，默认 dualsub:latest
-#   CONTAINER    容器名，默认 dualsub
+#   VIDEOS_DIR          宿主机视频目录，默认 /videos
+#   DUALSUB_CONFIG_DIR  宿主机配置目录（online.json、library.db），默认项目下的 config/
+#   DUALSUB_PORT        宿主机端口，默认 8787
+#   IMAGE_NAME          镜像名，默认 dualsub:latest
+#   CONTAINER           容器名，默认 dualsub
 
 set -euo pipefail
 
@@ -22,6 +23,12 @@ IMAGE_NAME="${IMAGE_NAME:-dualsub:latest}"
 CONTAINER="${CONTAINER:-dualsub}"
 VIDEOS_DIR="${VIDEOS_DIR:-/videos}"
 DUALSUB_PORT="${DUALSUB_PORT:-8787}"
+# 相对路径按项目目录解析，保证和 docker-compose.yml 默认的 ./config 一致
+CONFIG_DIR="${DUALSUB_CONFIG_DIR:-config}"
+case "${CONFIG_DIR}" in
+  /*) ;;
+  *) CONFIG_DIR="${APP_DIR}/${CONFIG_DIR#./}" ;;
+esac
 
 need_docker() {
   if ! command -v docker >/dev/null 2>&1; then
@@ -48,11 +55,21 @@ ensure_videos_dir() {
   fi
 }
 
+ensure_config_dir() {
+  if ! mkdir -p "${CONFIG_DIR}" 2>/dev/null; then
+    echo "无法创建配置目录: ${CONFIG_DIR}" >&2
+    echo "请先手动创建，或设置 DUALSUB_CONFIG_DIR=/你的/配置路径" >&2
+    exit 1
+  fi
+}
+
 start() {
   need_docker
   ensure_videos_dir
+  ensure_config_dir
   cd "${APP_DIR}"
   export VIDEOS_DIR DUALSUB_PORT
+  export DUALSUB_CONFIG_DIR="${CONFIG_DIR}"
   if docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
     compose up -d --build
   else
@@ -66,10 +83,12 @@ start() {
       -e DUALSUB_ROOT="/videos" \
       -e TZ="Asia/Shanghai" \
       -v "${VIDEOS_DIR}:/videos" \
+      -v "${CONFIG_DIR}:/root/.config/dualsub" \
       "${IMAGE_NAME}"
   fi
   echo "dualsub 已在后台启动"
   echo "视频目录: ${VIDEOS_DIR} -> /videos"
+  echo "配置目录: ${CONFIG_DIR} -> /root/.config/dualsub（online.json、library.db）"
   echo "访问地址: http://<NAS地址>:${DUALSUB_PORT}"
 }
 
@@ -106,6 +125,7 @@ usage() {
 
 示例:
   VIDEOS_DIR=/volume1/videos DUALSUB_PORT=8787 ./scripts/dualsub.sh start
+  DUALSUB_CONFIG_DIR=/volume1/docker/dualsub/config ./scripts/dualsub.sh start
 EOF
 }
 
