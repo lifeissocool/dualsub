@@ -13,6 +13,7 @@ import (
 
 	"dualsub/internal/job"
 	"dualsub/internal/media"
+	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
 )
 
@@ -316,6 +317,158 @@ func (l *Library) SubText(id int64) (string, string, error) {
 		return "", "", err
 	}
 	return filepath.Base(p), string(raw), nil
+}
+
+type SubRender struct {
+	Name     string             `json:"name"`
+	Doc      subtitle.RenderDoc `json:"doc"`
+	Stamp    int64              `json:"stamp"`
+	Accurate AccuratePreview    `json:"accurate"`
+}
+
+type renderTarget struct {
+	path  string
+	video string
+	stamp int64
+}
+
+func subFilePath(s Sub) (string, error) {
+	if s.Bitmap {
+		return "", fmt.Errorf("图形字幕无法预览渲染效果")
+	}
+	p := s.LibPath
+	if p == "" {
+		p = s.BesidePath
+	}
+	if p == "" {
+		return "", fmt.Errorf("内封字幕需要先提取到字幕库")
+	}
+	return p, nil
+}
+
+func fileStamp(p string) int64 {
+	st, err := os.Stat(p)
+	if err != nil {
+		return 0
+	}
+	return st.ModTime().UnixMilli()
+}
+
+func (l *Library) videoForEpisode(epID int64) string {
+	ep, err := l.getEpisode(epID)
+	if err != nil || ep.Missing || ep.VideoPath == "" {
+		return ""
+	}
+	st, err := os.Stat(ep.VideoPath)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	return ep.VideoPath
+}
+
+func (l *Library) targetFromSub(s Sub) (renderTarget, error) {
+	p, err := subFilePath(s)
+	if err != nil {
+		return renderTarget{}, err
+	}
+	video := l.videoForEpisode(s.EpisodeID)
+	stamp := fileStamp(p)
+	if video != "" {
+		if vs := fileStamp(video); vs > stamp {
+			stamp = vs
+		}
+	}
+	return renderTarget{path: p, video: video, stamp: stamp}, nil
+}
+
+func (l *Library) subByFile(path string) (Sub, bool) {
+	rows, _ := l.subsWhere("lib_path=? OR beside_path=? ORDER BY id DESC LIMIT 1", path, path)
+	if len(rows) == 0 {
+		return Sub{}, false
+	}
+	return rows[0], true
+}
+
+// resolveRender finds a previewable subtitle from a library id or a task output path.
+func (l *Library) resolveRender(id int64, path string) (renderTarget, error) {
+	if id > 0 {
+		s, err := l.getSub(id)
+		if err != nil {
+			return renderTarget{}, err
+		}
+		return l.targetFromSub(s)
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return renderTarget{}, fmt.Errorf("没有可预览的字幕文件")
+	}
+	if !strings.ContainsRune(path, os.PathSeparator) {
+		rows, _ := l.subsWhere("(lib_path LIKE ? ESCAPE '\\' OR beside_path LIKE ? ESCAPE '\\') ORDER BY id DESC LIMIT 8", "%/"+likeEscape(path), "%/"+likeEscape(path))
+		for _, row := range rows {
+			if filepath.Base(row.LibPath) == path || filepath.Base(row.BesidePath) == path {
+				return l.targetFromSub(row)
+			}
+		}
+		return renderTarget{}, fmt.Errorf("找不到字幕文件 %s", path)
+	}
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) || (!l.inLibRoot(path) && !l.underMediaRoot(path)) {
+		return renderTarget{}, fmt.Errorf("只能预览媒体库或字幕库里的字幕")
+	}
+	if s, ok := l.subByFile(path); ok {
+		return l.targetFromSub(s)
+	}
+	return renderTarget{path: path, stamp: fileStamp(path)}, nil
+}
+
+// SubRender parses a file subtitle for the on-screen preview.
+func (l *Library) SubRender(id int64) (SubRender, error) {
+	t, err := l.resolveRender(id, "")
+	if err != nil {
+		return SubRender{}, err
+	}
+	return l.renderFile(t)
+}
+
+// RenderOutput parses a subtitle file produced by a task (a library path, or a bare file name from older tasks).
+func (l *Library) RenderOutput(path string) (SubRender, error) {
+	t, err := l.resolveRender(0, path)
+	if err != nil {
+		return SubRender{}, err
+	}
+	return l.renderFile(t)
+}
+
+func (l *Library) underMediaRoot(p string) bool {
+	p = filepath.Clean(p)
+	for _, root := range l.MediaRoots() {
+		root = filepath.Clean(root)
+		if p == root || strings.HasPrefix(p, root+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Library) renderFile(t renderTarget) (SubRender, error) {
+	p := t.path
+	if subtitleExt(p) == "" {
+		return SubRender{}, fmt.Errorf("不是字幕文件：%s", filepath.Base(p))
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return SubRender{}, fmt.Errorf("读取字幕失败：%s", filepath.Base(p))
+	}
+	doc := subtitle.BuildRenderDoc(filepath.Base(p), online.DecodeText(raw), l.Settings().Style)
+	if len(doc.Cues) == 0 {
+		return SubRender{}, fmt.Errorf("字幕为空或格式无法解析")
+	}
+	return SubRender{
+		Name:     filepath.Base(p),
+		Doc:      doc,
+		Stamp:    t.stamp,
+		Accurate: accuratePreview(t.video != ""),
+	}, nil
 }
 
 // WriteExport streams a zip of the episodes' library files.

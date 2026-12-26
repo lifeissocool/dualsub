@@ -613,7 +613,7 @@ func (l *Library) storePackFile(e Episode, src online.FileChoice, lang, origin s
 	if err != nil {
 		msg = err.Error()
 	}
-	return job.TaskResult{Output: filepath.Base(s.LibPath), Message: msg}, nil
+	return job.TaskResult{Output: s.LibPath, Message: msg}, nil
 }
 
 // candName is the display name of a search result; some sites put placeholders like 不知道 in the release field.

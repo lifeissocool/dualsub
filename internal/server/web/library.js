@@ -536,6 +536,7 @@ function drawDrawer() {
       acts = `${x.beside ? `<button class="sm" data-act="besideOff" data-arg="${x.id}">从视频旁移除</button>` : `<button class="sm primary" data-act="besideOn" data-arg="${x.id}" ${e.missing || !x.inLibrary ? "disabled" : ""}>放到视频旁</button>`}
         ${x.origin !== "fx" ? `<button class="sm" data-act="fxOne" data-arg="${x.id}">生成特效字幕</button>` : ""}
         <button class="sm" data-act="previewSub" data-arg="${x.id}">查看内容</button>
+        ${x.bitmap ? "" : `<button class="sm" data-act="renderSub" data-arg="${x.id}">预览效果</button>`}
         <button class="sm danger" data-act="delSub" data-arg="${x.id}">删除</button>`;
     }
     return `<div class="lb-sub-card ${x.beside ? "on" : ""}">
@@ -583,6 +584,7 @@ function stopFxPreviewLoop() {
 }
 function closeModal() {
   stopFxPreviewLoop();
+  stopRenderPreview();
   M = null;
   $("libModal").classList.add("hidden");
   $("libModal").innerHTML = "";
@@ -1992,6 +1994,342 @@ function openOneClick() {
   M.refresh();
 }
 
+function previewOutputs(f) {
+  if (!f || f.status !== "done" || !f.output || f.error) return [];
+  return String(f.output).split("、").map((p) => p.trim()).filter((p) => /\.(ass|ssa|srt|vtt)$/i.test(p));
+}
+
+let renderPreviewTimer = null;
+let renderKaraTimers = [];
+let renderClipSeq = 0;
+let renderClipURL = "";
+function stopRenderPreview() {
+  if (renderPreviewTimer) { clearTimeout(renderPreviewTimer); renderPreviewTimer = null; }
+  renderKaraTimers.forEach((id) => clearTimeout(id));
+  renderKaraTimers = [];
+  renderClipSeq += 1;
+  const video = $("renderVideo");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+  if (renderClipURL) {
+    URL.revokeObjectURL(renderClipURL);
+    renderClipURL = "";
+  }
+}
+
+const RENDER_MODE_KEY = "dualsub.renderMode";
+function savedRenderMode() {
+  return localStorage.getItem(RENDER_MODE_KEY) === "libass" ? "libass" : "approx";
+}
+function activeRenderMode() {
+  if (!M || M.kind !== "render") return "approx";
+  if (M.mode === "libass" && M.accurate && M.accurate.available) return "libass";
+  return "approx";
+}
+
+function rgba(hex, alpha) {
+  const hhex = String(hex || "#FFFFFF").replace("#", "");
+  const n = parseInt(hhex.length === 3 ? hhex.split("").map((c) => c + c).join("") : hhex, 16);
+  if (!Number.isFinite(n)) return `rgba(255,255,255,${alpha == null ? 1 : alpha})`;
+  const a = alpha == null ? 1 : Math.max(0, Math.min(1, alpha));
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+function outlineShadow(st, scale) {
+  const w = Math.max(0, (st.outline || 0) * scale);
+  const sh = Math.max(0, (st.shadow || 0) * scale);
+  const parts = [];
+  if (w > 0) {
+    const c = rgba(st.outlineColor, st.outlineAlpha);
+    const r = Math.max(1, Math.round(w));
+    parts.push(`0 0 ${r}px ${c}`, `0 0 ${r}px ${c}`, `${Math.max(1, Math.round(w * 0.6))}px ${Math.max(1, Math.round(w * 0.6))}px 0 ${c}`);
+  }
+  if (sh > 0) parts.push(`${Math.round(sh)}px ${Math.round(sh)}px ${Math.max(1, Math.round(sh))}px ${rgba(st.backColor, st.backAlpha)}`);
+  return parts.join(", ") || "none";
+}
+
+function spanHtml(span, base, scale, karaColor) {
+  const st = span.style || base;
+  const size = Math.max(8, (st.size || base.size || 24) * scale);
+  const sx = (st.scaleX || 100) / 100;
+  const sy = (st.scaleY || 100) / 100;
+  const style = [
+    `font-family:${st.font || base.font || "sans-serif"},sans-serif`,
+    `font-size:${size}px`,
+    `color:${rgba(st.color, st.alpha)}`,
+    `font-weight:${st.bold ? 700 : 400}`,
+    `font-style:${st.italic ? "italic" : "normal"}`,
+    `letter-spacing:${(st.spacing || 0) * scale}px`,
+    sx !== 1 || sy !== 1 ? `display:inline-block;transform:scale(${sx},${sy})` : "",
+    karaColor ? `color:${rgba(karaColor, st.alpha)}` : "",
+  ].filter(Boolean).join(";");
+  const text = h(span.text || "").replaceAll("\n", "<br>");
+  return `<span style="${style}">${text}</span>`;
+}
+
+function placeRenderLine(el, ev, doc, stage, scale) {
+  const st = ev.style || {};
+  const align = st.align || 2;
+  const col = (align - 1) % 3;
+  const row = Math.floor((align - 1) / 3);
+  const w = stage.clientWidth;
+  const ht = stage.clientHeight;
+  let x;
+  let y;
+  if (ev.move) {
+    x = ev.move.x1 * scale;
+    y = ev.move.y1 * scale;
+  } else if (ev.pos) {
+    x = ev.pos[0] * scale;
+    y = ev.pos[1] * scale;
+  } else {
+    const ml = (st.marginL || 0) * scale;
+    const mr = (st.marginR || 0) * scale;
+    const mv = (st.marginV || 0) * scale;
+    x = col === 0 ? ml : col === 2 ? w - mr : w / 2;
+    y = row === 2 ? mv : row === 1 ? ht / 2 : ht - mv;
+  }
+  const tx = col === 0 ? "0" : col === 2 ? "-100%" : "-50%";
+  const ty = row === 2 ? "0" : row === 1 ? "-50%" : "-100%";
+  const rot = st.angle ? ` rotate(${-st.angle}deg)` : "";
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  el.style.transform = `translate(${tx}, ${ty})${rot}`;
+  el.style.transformOrigin = col === 0 ? (row === 2 ? "left top" : row === 1 ? "left center" : "left bottom") : col === 2 ? (row === 2 ? "right top" : row === 1 ? "right center" : "right bottom") : (row === 2 ? "center top" : row === 1 ? "center" : "center bottom");
+  if (ev.move) {
+    const t1 = Math.max(0, ev.move.t1 || 0);
+    const t2 = Math.max(t1 + 1, ev.move.t2 || (M.doc && 0) || 400);
+    el.style.transition = "none";
+    requestAnimationFrame(() => {
+      el.style.transition = `left ${t2 - t1}ms linear ${t1}ms, top ${t2 - t1}ms linear ${t1}ms`;
+      el.style.left = `${ev.move.x2 * scale}px`;
+      el.style.top = `${ev.move.y2 * scale}px`;
+    });
+  }
+  if (ev.clip && doc.playResX) {
+    const [x1, y1, x2, y2] = ev.clip;
+    const top = Math.max(0, y1 / doc.playResY * 100);
+    const right = Math.max(0, 100 - x2 / doc.playResX * 100);
+    const bottom = Math.max(0, 100 - y2 / doc.playResY * 100);
+    const left = Math.max(0, x1 / doc.playResX * 100);
+    stage.style.clipPath = `inset(${top}% ${right}% ${bottom}% ${left}%)`;
+  } else {
+    stage.style.clipPath = "";
+  }
+}
+
+function paintRenderStage() {
+  if (!M || M.kind !== "render" || !M.doc) return;
+  if (activeRenderMode() === "libass") {
+    paintAccurateStage();
+    return;
+  }
+  const stage = $("renderStage");
+  if (!stage) return;
+  stopRenderPreview();
+  const cues = M.doc.cues || [];
+  if (!cues.length) {
+    stage.innerHTML = `<div class="empty">没有可预览的字幕</div>`;
+    return;
+  }
+  const idx = ((M.cueIdx || 0) % cues.length + cues.length) % cues.length;
+  M.cueIdx = idx;
+  const cue = cues[idx];
+  const scale = stage.clientWidth / (M.doc.playResX || 1920);
+  stage.innerHTML = "";
+  (cue.events || []).forEach((ev) => {
+    const st = ev.style || {};
+    const line = document.createElement("div");
+    line.className = "lb-render-line" + (st.borderStyle === 3 ? " box" : "");
+    line.style.zIndex = String(10 + (ev.layer || 0));
+    line.style.textShadow = st.borderStyle === 3 ? "none" : outlineShadow(st, scale);
+    line.style.filter = ev.blur ? `blur(${Math.min(8, ev.blur) * scale}px)` : "";
+    if (st.borderStyle === 3) line.style.background = rgba(st.backColor, Math.max(0.2, st.backAlpha || 0.6));
+    const kara = ev.k || [];
+    line.innerHTML = (ev.spans || []).map((sp, i) => {
+      const hit = kara.find((k) => i >= k.from && i < k.to);
+      return spanHtml(sp, st, scale, hit ? hit.color : "");
+    }).join("");
+    stage.appendChild(line);
+    placeRenderLine(line, ev, M.doc, stage, scale);
+    const fadeIn = ev.fadeIn || 0;
+    const fadeOut = ev.fadeOut || 0;
+    const dur = Math.max(200, (cue.endMs || 0) - (cue.startMs || 0));
+    if (fadeIn) {
+      line.style.opacity = "0";
+      line.animate([{ opacity: 0 }, { opacity: 1 }], { duration: fadeIn, fill: "forwards" });
+    }
+    if (fadeOut) {
+      renderKaraTimers.push(setTimeout(() => {
+        if (line.isConnected) line.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fadeOut, fill: "forwards" });
+      }, Math.max(0, dur - fadeOut)));
+    }
+    kara.forEach((k) => {
+      renderKaraTimers.push(setTimeout(() => {
+        if (!line.isConnected) return;
+        [...line.children].forEach((child, i) => {
+          if (i >= k.from && i < k.to) child.style.color = rgba((ev.spans[i] && ev.spans[i].style && ev.spans[i].style.color) || st.color, st.alpha);
+        });
+      }, k.at || 0));
+    });
+  });
+  const counter = $("renderCueCounter");
+  if (counter) {
+    const bits = [`${cue.startMs}–${cue.endMs} ms`, `${(cue.events || []).length} 行`];
+    if (M.doc.approx) bits.push("部分特效为近似");
+    counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${bits.join(" · ")}`;
+  }
+  const stay = Math.max(1600, Math.min(5000, (cue.endMs || 0) - (cue.startMs || 0) || 2200));
+  renderPreviewTimer = setTimeout(() => {
+    if (!M || M.kind !== "render") return;
+    M.cueIdx = (idx + 1) % cues.length;
+    paintRenderStage();
+  }, stay);
+}
+
+function renderModeBar() {
+  const acc = (M && M.accurate) || {};
+  const mode = activeRenderMode();
+  const accurateBtn = acc.available
+    ? `<button type="button" class="sm${mode === "libass" ? " on" : ""}" data-act="renderModeLibass">播放器效果</button>`
+    : `<button type="button" class="sm" disabled title="${h(acc.reason || "播放器效果暂时不可用")}">播放器效果</button>`;
+  return `<div class="lb-render-modes">
+    <button type="button" class="sm${mode === "approx" ? " on" : ""}" data-act="renderModeApprox">近似预览</button>
+    ${accurateBtn}
+  </div>`;
+}
+
+function renderPreviewNote() {
+  if (activeRenderMode() === "libass") {
+    const bits = ["用 libass 按播放器方式渲染当前这一句。"];
+    bits.push(M.accurate && M.accurate.onVideo ? "有对应视频时叠在画面上。" : "没有可用视频时画在深色底上。");
+    bits.push("SRT / VTT 使用 libass 的默认样式。");
+    if (M.doc && (M.doc.cues || [])[M.cueIdx || 0]) {
+      const cue = M.doc.cues[M.cueIdx || 0];
+      if ((cue.endMs || 0) - (cue.startMs || 0) > 8000) bits.push("这一句较长，先播放前 8 秒。");
+    }
+    const warn = M.accurate && M.accurate.warning ? `<div class="lb-note warn">${h(M.accurate.warning)}</div>` : "";
+    return `${warn}<div class="muted">${bits.join("")}</div>`;
+  }
+  if (M.mode === "libass" && M.accurate && !M.accurate.available) {
+    return `<div class="lb-note warn">${h(M.accurate.reason || "播放器效果暂时不可用")}</div>`;
+  }
+  return M.doc && M.doc.approx
+    ? `<div class="lb-note">这是按字幕文件近似画出来的效果。旋转、定位、颜色、描边、淡入淡出和常见逐字会尽量还原；\\t 动画、绘图和三维旋转不会完整显示。</div>`
+    : `<div class="muted">按字幕文件里的样式近似预览，方便检查位置和双语排版。</div>`;
+}
+
+async function paintAccurateStage() {
+  if (!M || M.kind !== "render" || !M.doc) return;
+  const stage = $("renderStage");
+  if (!stage) return;
+  stopRenderPreview();
+  const cues = M.doc.cues || [];
+  if (!cues.length) {
+    stage.innerHTML = `<div class="empty">没有可预览的字幕</div>`;
+    return;
+  }
+  const idx = ((M.cueIdx || 0) % cues.length + cues.length) % cues.length;
+  M.cueIdx = idx;
+  const cue = cues[idx];
+  const counter = $("renderCueCounter");
+  if (counter) counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${cue.startMs}–${cue.endMs} ms · 播放器效果`;
+  stage.innerHTML = `<div class="empty">正在渲染这一句…</div>`;
+  const seq = renderClipSeq;
+  const q = new URLSearchParams({
+    start: String(cue.startMs || 0),
+    end: String(cue.endMs || 0),
+    stamp: String(M.stamp || 0),
+  });
+  const url = M.src && M.src.id
+    ? `/api/library/subs/${M.src.id}/render/clip?${q}`
+    : `/api/library/render/clip?path=${encodeURIComponent((M.src && M.src.path) || "")}&${q}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      let msg = "渲染失败";
+      try { msg = (await res.json()).error || msg; } catch (_) { /* keep default */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
+    renderClipURL = URL.createObjectURL(blob);
+    stage.innerHTML = `<video id="renderVideo" playsinline muted autoplay></video>`;
+    const video = $("renderVideo");
+    video.src = renderClipURL;
+    video.onended = () => {
+      if (!M || M.kind !== "render" || activeRenderMode() !== "libass") return;
+      M.cueIdx = (idx + 1) % cues.length;
+      paintRenderStage();
+    };
+    video.onerror = () => {
+      if (seq === renderClipSeq) stage.innerHTML = `<div class="lb-note warn">这一句的预览视频无法播放</div>`;
+    };
+    await video.play().catch(() => {});
+  } catch (err) {
+    if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
+    stage.innerHTML = `<div class="lb-note warn">${h(err.message)}</div>`;
+  }
+}
+
+async function openRenderPreview(src) {
+  openModal({
+    kind: "render",
+    loading: true,
+    name: "",
+    doc: null,
+    cueIdx: 0,
+    err: "",
+    src,
+    stamp: 0,
+    mode: savedRenderMode(),
+    accurate: null,
+    view() {
+      return {
+        title: "预览渲染效果",
+        sub: h(this.name || "外挂字幕"),
+        wide: true,
+        body: this.loading ? `<div class="empty">正在解析字幕…</div>` : this.err ? `<div class="lb-note warn">${h(this.err)}</div>` : `
+          ${renderModeBar()}
+          <div class="lb-fx-stage-bar">
+            <span id="renderCueCounter" class="muted"></span>
+            <span>
+              <button type="button" class="sm" data-act="renderPrev">上一句</button>
+              <button type="button" class="sm" data-act="renderNext">下一句</button>
+              <button type="button" class="sm" data-act="renderReplay">重播</button>
+            </span>
+          </div>
+          <div id="renderStage" class="lb-render-stage"></div>
+          ${renderPreviewNote()}`,
+        foot: `<span></span><button data-act="close">关闭</button>`,
+      };
+    },
+    afterDraw() { if (!this.loading && this.doc) paintRenderStage(); },
+  });
+  try {
+    const d = src.id
+      ? await libApi(`/subs/${src.id}/render`)
+      : await libApi(`/render?path=${encodeURIComponent(src.path)}`);
+    if (M && M.kind === "render") {
+      M.name = d.name;
+      M.doc = d.doc;
+      M.stamp = d.stamp || 0;
+      M.accurate = d.accurate || { available: false, reason: "播放器效果暂时不可用" };
+      M.loading = false;
+      drawModal();
+    }
+  } catch (err) {
+    if (M && M.kind === "render") {
+      M.loading = false;
+      M.err = err.message;
+      drawModal();
+    } else toast(err.message);
+  }
+}
+
 async function previewSub(id) {
   openModal({ text: "", name: "", loading: true,
     view() {
@@ -2244,7 +2582,7 @@ function renderTasks() {
     const items = j.files.length > 1 || j.kind !== "scan" ? j.files.map((f) => {
       const label = f.label || f.path.split("/").pop();
       const p = Math.round((f.progress || 0) * 100);
-      const msg = f.error ? `<span class="msg err">${h(f.error)}</span>` : `<span class="msg" title="${h(f.output || "")}">${h(f.message || f.status)}${f.output ? ` · ${h(f.output.split("/").pop())}` : ""}</span>`;
+      const msg = f.error ? `<span class="msg err">${h(f.error)}</span>` : `<span class="msg" title="${h(f.output || "")}">${h(f.message || f.status)}${f.output ? ` · ${h(f.output.split("、").map((p) => p.split("/").pop()).join("、"))}` : ""}${previewOutputs(f).map((p) => ` <button type="button" class="sm" data-act="renderOutput" data-arg="${h(p)}">预览</button>`).join("")}</span>`;
       return `<div class="lb-job-item"><span title="${h(label)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h(label)}</span>${msg}<span class="muted">${f.status === "running" ? `${p}%` : ""}</span></div>`;
     }).join("") : `<div class="muted">${h(j.files[0] ? j.files[0].message : "")}</div>`;
     return `<div class="lb-job">
@@ -2709,6 +3047,32 @@ const ACT = {
     } catch (err) { toast(err.message); }
   },
   previewSub(id) { previewSub(Number(id)); },
+  renderSub(id) { openRenderPreview({ id: Number(id) }); },
+  renderOutput(path) { openRenderPreview({ path }); },
+  renderPrev() { if (M && M.kind === "render") { M.cueIdx = (M.cueIdx || 0) - 1; paintRenderStage(); } },
+  renderNext() { if (M && M.kind === "render") { M.cueIdx = (M.cueIdx || 0) + 1; paintRenderStage(); } },
+  renderReplay() {
+    if (!M || M.kind !== "render") return;
+    const video = $("renderVideo");
+    if (activeRenderMode() === "libass" && video && video.readyState >= 2) {
+      video.currentTime = 0;
+      video.play().catch(() => {});
+      return;
+    }
+    paintRenderStage();
+  },
+  renderModeApprox() {
+    if (!M || M.kind !== "render") return;
+    M.mode = "approx";
+    localStorage.setItem(RENDER_MODE_KEY, "approx");
+    drawModal();
+  },
+  renderModeLibass() {
+    if (!M || M.kind !== "render" || !(M.accurate && M.accurate.available)) return;
+    M.mode = "libass";
+    localStorage.setItem(RENDER_MODE_KEY, "libass");
+    drawModal();
+  },
   extractOne(id) {
     const e = L.drawer;
     const x = e && e.subs.find((s) => s.id === Number(id));

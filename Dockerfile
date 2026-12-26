@@ -8,7 +8,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/dualsub .
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates ffmpeg tzdata libarchive-tools
+RUN apk add --no-cache ca-certificates ffmpeg tzdata libarchive-tools fontconfig font-noto-cjk
 COPY --from=build /out/dualsub /usr/local/bin/dualsub
 
 ENV DUALSUB_ADDR=:8787 \
