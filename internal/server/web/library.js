@@ -2019,22 +2019,86 @@ function cueStayMs(cue) {
   return Math.max(1600, Math.min(5000, ((cue && cue.endMs) || 0) - ((cue && cue.startMs) || 0) || 2200));
 }
 
-function scheduleNextCue(idx, cues) {
+function scheduleNextCue(idx, cues, delayMs) {
   renderPreviewTimer = setTimeout(() => {
     if (!M || M.kind !== "render") return;
     M.cueIdx = (idx + 1) % cues.length;
     paintRenderStage();
-  }, cueStayMs(cues[idx]));
+  }, delayMs == null ? cueStayMs(cues[idx]) : delayMs);
 }
 
-function renderFrameURL(cue) {
+function renderMediaURL(kind, query) {
   const q = new URLSearchParams({
-    at: String(cueFrameMs(cue)),
+    ...query,
     stamp: String((M && M.stamp) || 0),
   });
   return M && M.src && M.src.id
-    ? `/api/library/subs/${M.src.id}/render/frame?${q}`
-    : `/api/library/render/frame?path=${encodeURIComponent((M && M.src && M.src.path) || "")}&${q}`;
+    ? `/api/library/subs/${M.src.id}/render/${kind}?${q}`
+    : `/api/library/render/${kind}?path=${encodeURIComponent((M && M.src && M.src.path) || "")}&${q}`;
+}
+
+function renderFrameURL(cue) {
+  return renderMediaURL("frame", { at: String(cueFrameMs(cue)) });
+}
+
+function renderAnimURL(clip) {
+  return renderMediaURL("anim", {
+    from: String(clip.from),
+    to: String(clip.to),
+    fps: String(clip.fps || 12),
+  });
+}
+
+function cueEnterEndMs(cue) {
+  let end = 0;
+  ((cue && cue.events) || []).forEach((ev) => {
+    end = Math.max(end, ev.fadeIn || 0);
+    if (ev.move) end = Math.max(end, ev.move.t2 || 0);
+    (ev.spans || []).forEach((sp) => {
+      (sp.tweens || []).forEach((tw) => { end = Math.max(end, tw.t2 || 0); });
+    });
+  });
+  return end;
+}
+
+function cueFadeOutMs(cue) {
+  return ((cue && cue.events) || []).reduce((max, ev) => Math.max(max, ev.fadeOut || 0), 0);
+}
+
+function cueHasKaraoke(cue) {
+  return ((cue && cue.events) || []).some((ev) => (ev.k || []).length);
+}
+
+function cuePlayerClips(cue) {
+  const start = (cue && cue.startMs) || 0;
+  const end = (cue && cue.endMs) || start;
+  const dur = Math.max(0, end - start);
+  const clips = { stillAt: cueFrameMs(cue) };
+  if (dur <= 0) return clips;
+  if (cueHasKaraoke(cue)) {
+    clips.anim = { from: start, to: end, fps: 12 };
+    return clips;
+  }
+  const enter = cueEnterEndMs(cue);
+  if (enter >= 60) {
+    clips.anim = { from: start, to: start + Math.min(dur, enter + 100), fps: 12 };
+  }
+  const fadeOut = cueFadeOutMs(cue);
+  if (fadeOut >= 60 && dur > fadeOut + 40) {
+    clips.exit = { from: end - fadeOut, to: end, fps: 12 };
+  }
+  return clips;
+}
+
+function playerHoldMs(cue, clips) {
+  const animMs = clips.anim ? clips.anim.to - clips.anim.from : 0;
+  const exitMs = clips.exit ? clips.exit.to - clips.exit.from : 0;
+  return Math.max(cueStayMs(cue), animMs + exitMs + 240);
+}
+
+function cuePlayerURL(cue) {
+  const clips = cuePlayerClips(cue);
+  return clips.anim ? renderAnimURL(clips.anim) : renderFrameURL(cue);
 }
 
 const RENDER_MODE_KEY = "dualsub.renderMode";
@@ -2291,7 +2355,7 @@ function cueFrameMs(cue) {
 
 function renderPreviewNote() {
   if (activeRenderMode() === "libass") {
-    const bits = ["用 libass 按播放器方式渲染当前这一句，只画一张静帧。会按句子时长自动切到下一句，也可以点上一句、下一句。"];
+    const bits = ["用 libass 按播放器方式渲染当前这一句。打字机、淡入淡出这类效果会播放一小段动画，静止字幕只画一张静帧。会按句子时长自动切到下一句，也可以点上一句、下一句。"];
     bits.push("SRT / VTT 使用 libass 的默认样式。");
     const warn = M.accurate && M.accurate.warning ? `<div class="lb-note warn">${h(M.accurate.warning)}</div>` : "";
     return `${warn}<div class="muted">${bits.join("")}</div>`;
@@ -2327,8 +2391,10 @@ async function paintAccurateStage() {
     counter.textContent = "正在切换下一句…";
   }
   const seq = renderClipSeq;
+  const clips = cuePlayerClips(cue);
+  const holdMs = playerHoldMs(cue, clips);
   try {
-    const res = await fetch(renderFrameURL(cue));
+    const res = await fetch(clips.anim ? renderAnimURL(clips.anim) : renderFrameURL(cue));
     if (!res.ok) {
       let msg = "渲染失败";
       try { msg = (await res.json()).error || msg; } catch (_) { /* keep default */ }
@@ -2336,24 +2402,43 @@ async function paintAccurateStage() {
     }
     const blob = await res.blob();
     if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
-    const nextURL = URL.createObjectURL(blob);
-    if (renderClipURL) URL.revokeObjectURL(renderClipURL);
-    renderClipURL = nextURL;
-    stage.innerHTML = `<img alt="播放器效果" src="${renderClipURL}">`;
-    const img = stage.querySelector("img");
-    if (img) {
-      img.onload = () => {
-        if (img.naturalWidth && img.naturalHeight) stage.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
-      };
-    }
+    showPlayerImage(stage, blob);
     if (counter) {
       counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${cue.startMs}–${cue.endMs} ms · 播放器效果`;
     }
-    scheduleNextCue(idx, cues);
-    if (cues.length > 1) fetch(renderFrameURL(cues[(idx + 1) % cues.length])).then((r) => r.blob()).catch(() => {});
+    if (clips.exit) {
+      const exitMs = clips.exit.to - clips.exit.from;
+      fetch(renderAnimURL(clips.exit)).then((r) => r.blob()).catch(() => {});
+      renderKaraTimers.push(setTimeout(() => {
+        if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
+        fetch(renderAnimURL(clips.exit)).then((r) => {
+          if (!r.ok) throw new Error("渲染失败");
+          return r.blob();
+        }).then((exitBlob) => {
+          if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
+          const live = $("renderStage");
+          if (live) showPlayerImage(live, exitBlob);
+        }).catch(() => {});
+      }, Math.max(0, holdMs - exitMs)));
+    }
+    scheduleNextCue(idx, cues, holdMs);
+    if (cues.length > 1) fetch(cuePlayerURL(cues[(idx + 1) % cues.length])).then((r) => r.blob()).catch(() => {});
   } catch (err) {
     if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
     stage.innerHTML = `<div class="lb-note warn">${h(err.message)}</div>`;
+  }
+}
+
+function showPlayerImage(stage, blob) {
+  const nextURL = URL.createObjectURL(blob);
+  if (renderClipURL) URL.revokeObjectURL(renderClipURL);
+  renderClipURL = nextURL;
+  stage.innerHTML = `<img alt="播放器效果" src="${renderClipURL}">`;
+  const img = stage.querySelector("img");
+  if (img) {
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) stage.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+    };
   }
 }
 

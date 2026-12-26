@@ -22,6 +22,21 @@ func TestSubtitleFilter(t *testing.T) {
 	}
 }
 
+func TestClampAnimRange(t *testing.T) {
+	from, to, fps := clampAnimRange(-20, 40, 30)
+	if from != 0 || to != 80 || fps != 12 {
+		t.Fatalf("short range = %d-%d @%d", from, to, fps)
+	}
+	from, to, fps = clampAnimRange(100, 9100, 12)
+	if from != 100 || to != 8100 || fps != 4 {
+		t.Fatalf("long range = %d-%d @%d", from, to, fps)
+	}
+	_, _, fps = clampAnimRange(0, 2000, 1)
+	if fps != 4 {
+		t.Fatalf("low fps = %d", fps)
+	}
+}
+
 func TestPreviewCanvas(t *testing.T) {
 	dir := t.TempDir()
 	ass := dir + "/fx.ass"

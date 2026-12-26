@@ -40,8 +40,10 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("GET /api/library/subs/{id}/text", s.libSubText)
 	m.HandleFunc("GET /api/library/subs/{id}/render", s.libSubRender)
 	m.HandleFunc("GET /api/library/subs/{id}/render/frame", s.libSubRenderFrame)
+	m.HandleFunc("GET /api/library/subs/{id}/render/anim", s.libSubRenderAnim)
 	m.HandleFunc("GET /api/library/render", s.libRenderOutput)
 	m.HandleFunc("GET /api/library/render/frame", s.libRenderFrame)
+	m.HandleFunc("GET /api/library/render/anim", s.libRenderAnim)
 	m.HandleFunc("POST /api/library/extract", s.libExtract)
 	m.HandleFunc("POST /api/library/online/search", s.libOnlineSearch)
 	m.HandleFunc("POST /api/library/pack/online", s.libPackOnline)
@@ -367,6 +369,35 @@ func (s *Server) libSubRenderFrame(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) libRenderFrame(w http.ResponseWriter, r *http.Request) {
 	s.writeRenderFrame(w, r, 0, r.URL.Query().Get("path"))
+}
+
+func (s *Server) libSubRenderAnim(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	s.writeRenderAnim(w, r, id, "")
+}
+
+func (s *Server) libRenderAnim(w http.ResponseWriter, r *http.Request) {
+	s.writeRenderAnim(w, r, 0, r.URL.Query().Get("path"))
+}
+
+func (s *Server) writeRenderAnim(w http.ResponseWriter, r *http.Request, id int64, path string) {
+	from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
+	fps, _ := strconv.Atoi(r.URL.Query().Get("fps"))
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	file, err := s.lib.RenderAnim(ctx, id, path, from, to, fps)
+	if err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/apng")
+	w.Header().Set("Cache-Control", "private, max-age=120")
+	http.ServeFile(w, r, file)
 }
 
 func (s *Server) writeRenderFrame(w http.ResponseWriter, r *http.Request, id int64, path string) {
