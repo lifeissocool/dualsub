@@ -467,7 +467,7 @@ func (l *Library) renderFile(t renderTarget) (SubRender, error) {
 		Name:     filepath.Base(p),
 		Doc:      doc,
 		Stamp:    t.stamp,
-		Accurate: accuratePreview(t.video != ""),
+		Accurate: accuratePreview(),
 	}, nil
 }
 

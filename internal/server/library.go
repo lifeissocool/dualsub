@@ -39,9 +39,9 @@ func (s *Server) libraryRoutes() {
 	m.HandleFunc("DELETE /api/library/subs/{id}", s.libDeleteSub)
 	m.HandleFunc("GET /api/library/subs/{id}/text", s.libSubText)
 	m.HandleFunc("GET /api/library/subs/{id}/render", s.libSubRender)
-	m.HandleFunc("GET /api/library/subs/{id}/render/clip", s.libSubRenderClip)
+	m.HandleFunc("GET /api/library/subs/{id}/render/frame", s.libSubRenderFrame)
 	m.HandleFunc("GET /api/library/render", s.libRenderOutput)
-	m.HandleFunc("GET /api/library/render/clip", s.libRenderClip)
+	m.HandleFunc("GET /api/library/render/frame", s.libRenderFrame)
 	m.HandleFunc("POST /api/library/extract", s.libExtract)
 	m.HandleFunc("POST /api/library/online/search", s.libOnlineSearch)
 	m.HandleFunc("POST /api/library/pack/online", s.libPackOnline)
@@ -356,30 +356,29 @@ func (s *Server) libRenderOutput(w http.ResponseWriter, r *http.Request) {
 	reply(w, out, err)
 }
 
-func (s *Server) libSubRenderClip(w http.ResponseWriter, r *http.Request) {
+func (s *Server) libSubRenderFrame(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	s.writeRenderClip(w, r, id, "")
+	s.writeRenderFrame(w, r, id, "")
 }
 
-func (s *Server) libRenderClip(w http.ResponseWriter, r *http.Request) {
-	s.writeRenderClip(w, r, 0, r.URL.Query().Get("path"))
+func (s *Server) libRenderFrame(w http.ResponseWriter, r *http.Request) {
+	s.writeRenderFrame(w, r, 0, r.URL.Query().Get("path"))
 }
 
-func (s *Server) writeRenderClip(w http.ResponseWriter, r *http.Request, id int64, path string) {
-	start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
-	end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+func (s *Server) writeRenderFrame(w http.ResponseWriter, r *http.Request, id int64, path string) {
+	at, _ := strconv.ParseInt(r.URL.Query().Get("at"), 10, 64)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	file, err := s.lib.RenderClip(ctx, id, path, start, end)
+	file, err := s.lib.RenderFrame(ctx, id, path, at)
 	if err != nil {
 		writeErr(w, 400, err)
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=120")
 	http.ServeFile(w, r, file)
 }

@@ -11,32 +11,48 @@ import (
 // including the common ASS styles and override tags produced by this program and by typical fansub files.
 
 type RenderStyle struct {
-	Font         string  `json:"font"`
-	Size         float64 `json:"size"` // in PlayRes units
-	Color        string  `json:"color"`
-	Alpha        float64 `json:"alpha"` // 0 transparent .. 1 opaque
-	OutlineColor string  `json:"outlineColor"`
-	OutlineAlpha float64 `json:"outlineAlpha"`
-	BackColor    string  `json:"backColor"`
-	BackAlpha    float64 `json:"backAlpha"`
-	Bold         bool    `json:"bold"`
-	Italic       bool    `json:"italic"`
-	Spacing      float64 `json:"spacing"`
-	ScaleX       float64 `json:"scaleX"`
-	ScaleY       float64 `json:"scaleY"`
-	Angle        float64 `json:"angle"`
-	BorderStyle  int     `json:"borderStyle"`
-	Outline      float64 `json:"outline"`
-	Shadow       float64 `json:"shadow"`
-	Align        int     `json:"align"`
-	MarginL      int     `json:"marginL"`
-	MarginR      int     `json:"marginR"`
-	MarginV      int     `json:"marginV"`
+	Font           string  `json:"font"`
+	Size           float64 `json:"size"` // in PlayRes units
+	Color          string  `json:"color"`
+	SecondaryColor string  `json:"secondaryColor,omitempty"`
+	Alpha          float64 `json:"alpha"` // 0 transparent .. 1 opaque
+	OutlineColor   string  `json:"outlineColor"`
+	OutlineAlpha   float64 `json:"outlineAlpha"`
+	BackColor      string  `json:"backColor"`
+	BackAlpha      float64 `json:"backAlpha"`
+	Bold           bool    `json:"bold"`
+	Italic         bool    `json:"italic"`
+	Spacing        float64 `json:"spacing"`
+	ScaleX         float64 `json:"scaleX"`
+	ScaleY         float64 `json:"scaleY"`
+	Angle          float64 `json:"angle"`
+	BorderStyle    int     `json:"borderStyle"`
+	Outline        float64 `json:"outline"`
+	Shadow         float64 `json:"shadow"`
+	Align          int     `json:"align"`
+	MarginL        int     `json:"marginL"`
+	MarginR        int     `json:"marginR"`
+	MarginV        int     `json:"marginV"`
 }
 
 type RenderSpan struct {
-	Text  string       `json:"text"`
-	Style *RenderStyle `json:"style,omitempty"` // only set when it differs from the event style
+	Text   string        `json:"text"`
+	Style  *RenderStyle  `json:"style,omitempty"` // only set when it differs from the event style
+	Blur   float64       `json:"blur,omitempty"`
+	Tweens []RenderTween `json:"tweens,omitempty"`
+}
+
+// RenderTween is one \t(...) animation applied to the following text.
+type RenderTween struct {
+	T1     int      `json:"t1"`
+	T2     int      `json:"t2"`
+	Alpha  *float64 `json:"alpha,omitempty"`
+	ScaleX *float64 `json:"scaleX,omitempty"`
+	ScaleY *float64 `json:"scaleY,omitempty"`
+	Angle  *float64 `json:"angle,omitempty"`
+	Blur   *float64 `json:"blur,omitempty"`
+	Size   *float64 `json:"size,omitempty"`
+	Color  string   `json:"color,omitempty"`
 }
 
 type RenderMove struct {
@@ -237,6 +253,9 @@ func buildASSRender(content string) RenderDoc {
 			if c, a := parseASSColor(get("primarycolour"), 1); c != "" {
 				st.Color, st.Alpha = c, a
 			}
+			if c, _ := parseASSColor(get("secondarycolour"), 1); c != "" {
+				st.SecondaryColor = c
+			}
 			if c, a := parseASSColor(get("outlinecolour"), 1); c != "" {
 				st.OutlineColor, st.OutlineAlpha = c, a
 			}
@@ -375,6 +394,8 @@ var overrideRe = regexp.MustCompile(`\{[^}]*\}`)
 func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, bool) {
 	ev := RenderEvent{Style: base}
 	cur := base
+	curBlur := 0.0
+	var curTweens []RenderTween
 	approx := false
 	secColor := "" // \2c, used as the "before" colour of karaoke
 	var kara []struct {
@@ -388,12 +409,15 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 		s = strings.ReplaceAll(s, `\N`, "\n")
 		s = strings.ReplaceAll(s, `\n`, "\n")
 		s = strings.ReplaceAll(s, `\h`, "\u00a0")
-		sp := RenderSpan{Text: s}
+		sp := RenderSpan{Text: s, Blur: curBlur}
 		cmp := cur
 		cmp.Align = ev.Style.Align // alignment is stored on the event, not per span
 		if cmp != ev.Style {
 			c := cur
 			sp.Style = &c
+		}
+		if len(curTweens) > 0 {
+			sp.Tweens = append([]RenderTween(nil), curTweens...)
 		}
 		ev.Spans = append(ev.Spans, sp)
 	}
@@ -414,19 +438,23 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 			case "fs":
 				if v := atofOr(arg, 0); v > 0 {
 					cur.Size = v
+					curTweens = dropTweenField(curTweens, "size")
 				}
 			case "fsp":
 				cur.Spacing = atofOr(arg, 0)
 			case "fscx":
 				if v := atofOr(arg, 0); v > 0 {
 					cur.ScaleX = v
+					curTweens = dropTweenField(curTweens, "scaleX")
 				}
 			case "fscy":
 				if v := atofOr(arg, 0); v > 0 {
 					cur.ScaleY = v
+					curTweens = dropTweenField(curTweens, "scaleY")
 				}
 			case "frz", "fr":
 				cur.Angle = atofOr(arg, 0)
+				curTweens = dropTweenField(curTweens, "angle")
 			case "frx", "fry":
 				if atofOr(arg, 0) != 0 {
 					approx = true
@@ -434,8 +462,10 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 			case "c", "1c":
 				if c, a := parseASSColor(arg, cur.Alpha); c != "" {
 					cur.Color = c
+					curTweens = dropTweenField(curTweens, "color")
 					if strings.HasPrefix(strings.ToUpper(arg), "&H") && len(strings.Trim(arg, "&Hh")) > 6 {
 						cur.Alpha = a
+						curTweens = dropTweenField(curTweens, "alpha")
 					}
 				}
 			case "2c":
@@ -453,10 +483,12 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 			case "alpha":
 				if a, ok := assAlpha(arg); ok {
 					cur.Alpha, cur.OutlineAlpha, cur.BackAlpha = a, a, a
+					curTweens = dropTweenField(curTweens, "alpha")
 				}
 			case "1a":
 				if a, ok := assAlpha(arg); ok {
 					cur.Alpha = a
+					curTweens = dropTweenField(curTweens, "alpha")
 				}
 			case "3a":
 				if a, ok := assAlpha(arg); ok {
@@ -472,9 +504,11 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 			case "shad":
 				cur.Shadow = atofOr(arg, cur.Shadow)
 			case "blur", "be":
-				if v := atofOr(arg, 0); v > ev.Blur {
-					ev.Blur = v
+				curBlur = atofOr(arg, 0)
+				if curBlur > ev.Blur {
+					ev.Blur = curBlur
 				}
+				curTweens = dropTweenField(curTweens, "blur")
 			case "an":
 				if v := atoiOr(arg, 0); v >= 1 && v <= 9 {
 					ev.Style.Align = v
@@ -527,10 +561,22 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 				karaClock += d
 			case "r":
 				cur = base
+				curBlur = 0
+				curTweens = nil
 				if arg != "" {
 					approx = true
 				}
-			case "t", "p", "pbo", "org", "fax", "fay", "q", "rnd":
+			case "t":
+				tw, known := parseTween(arg, cur, curBlur, durMs)
+				if !known {
+					approx = true
+				}
+				if tweenUseful(tw) {
+					curTweens = append(curTweens, tw)
+				} else if known {
+					approx = true
+				}
+			case "p", "pbo", "org", "fax", "fay", "q", "rnd":
 				approx = true
 			}
 		}
@@ -555,6 +601,9 @@ func parseASSEvent(text string, base RenderStyle, durMs int64) (RenderEvent, boo
 	}
 	if len(kara) > 0 {
 		col := secColor
+		if col == "" {
+			col = base.SecondaryColor
+		}
 		if col == "" {
 			col = base.Color
 		}
@@ -617,6 +666,131 @@ func tagName(tag string) (string, string) {
 		}
 	}
 	return tag, ""
+}
+
+func parseTween(arg string, cur RenderStyle, curBlur float64, durMs int64) (RenderTween, bool) {
+	i := strings.IndexByte(arg, '\\')
+	if i < 0 {
+		return RenderTween{}, false
+	}
+	head := strings.TrimSuffix(strings.TrimSpace(arg[:i]), ",")
+	tags := arg[i:]
+	nums := numList(head)
+	t1, t2 := 0, int(durMs)
+	switch len(nums) {
+	case 0:
+	case 1:
+		// accel only; times default to the whole line
+	case 2:
+		t1, t2 = int(nums[0]), int(nums[1])
+	default:
+		t1, t2 = int(nums[0]), int(nums[1])
+	}
+	target := cur
+	targetBlur := curBlur
+	known := true
+	for _, tag := range splitTags(tags) {
+		name, val := tagName(tag)
+		val = strings.TrimSpace(val)
+		switch name {
+		case "alpha", "1a":
+			if a, ok := assAlpha(val); ok {
+				target.Alpha = a
+				if name == "alpha" {
+					target.OutlineAlpha, target.BackAlpha = a, a
+				}
+			}
+		case "fscx":
+			if v := atofOr(val, 0); v > 0 {
+				target.ScaleX = v
+			}
+		case "fscy":
+			if v := atofOr(val, 0); v > 0 {
+				target.ScaleY = v
+			}
+		case "frz", "fr":
+			target.Angle = atofOr(val, 0)
+		case "fs":
+			if v := atofOr(val, 0); v > 0 {
+				target.Size = v
+			}
+		case "c", "1c":
+			if c, a := parseASSColor(val, target.Alpha); c != "" {
+				target.Color = c
+				if strings.HasPrefix(strings.ToUpper(val), "&H") && len(strings.Trim(val, "&Hh")) > 6 {
+					target.Alpha = a
+				}
+			}
+		case "blur", "be":
+			targetBlur = atofOr(val, 0)
+		case "3a", "4a", "bord", "shad", "3c", "4c":
+			// accepted, but the preview keeps the starting outline
+		default:
+			known = false
+		}
+	}
+	tw := RenderTween{T1: t1, T2: t2}
+	if target.Alpha != cur.Alpha {
+		a := target.Alpha
+		tw.Alpha = &a
+	}
+	if target.ScaleX != cur.ScaleX {
+		v := target.ScaleX
+		tw.ScaleX = &v
+	}
+	if target.ScaleY != cur.ScaleY {
+		v := target.ScaleY
+		tw.ScaleY = &v
+	}
+	if target.Angle != cur.Angle {
+		v := target.Angle
+		tw.Angle = &v
+	}
+	if target.Size != cur.Size {
+		v := target.Size
+		tw.Size = &v
+	}
+	if target.Color != cur.Color {
+		tw.Color = target.Color
+	}
+	if targetBlur != curBlur {
+		v := targetBlur
+		tw.Blur = &v
+	}
+	return tw, known
+}
+
+func tweenUseful(tw RenderTween) bool {
+	return tw.Alpha != nil || tw.ScaleX != nil || tw.ScaleY != nil || tw.Angle != nil || tw.Blur != nil || tw.Size != nil || tw.Color != ""
+}
+
+func dropTweenField(tweens []RenderTween, field string) []RenderTween {
+	if len(tweens) == 0 {
+		return tweens
+	}
+	out := make([]RenderTween, 0, len(tweens))
+	for _, tw := range tweens {
+		switch field {
+		case "alpha":
+			tw.Alpha = nil
+		case "scaleX":
+			tw.ScaleX = nil
+		case "scaleY":
+			tw.ScaleY = nil
+		case "angle":
+			tw.Angle = nil
+		case "blur":
+			tw.Blur = nil
+		case "size":
+			tw.Size = nil
+		case "color":
+			tw.Color = ""
+		}
+		if tweenUseful(tw) {
+			out = append(out, tw)
+		}
+	}
+	return out
 }
 
 func assAlpha(arg string) (float64, bool) {

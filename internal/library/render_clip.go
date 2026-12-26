@@ -19,14 +19,13 @@ type AccuratePreview struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
 	Warning   string `json:"warning,omitempty"`
-	OnVideo   bool   `json:"onVideo"`
 }
 
 const (
-	maxClipMs    = 8000
-	minClipMs    = 400
-	clipWidth    = 1280
-	clipCacheTTL = 48 * time.Hour
+	clipMinHeight = 720
+	clipMaxWidth  = 1920
+	clipCacheVer  = "frame-v1"
+	clipCacheTTL  = 48 * time.Hour
 )
 
 var (
@@ -39,9 +38,9 @@ var (
 	lastSweep    time.Time
 )
 
-func accuratePreview(onVideo bool) AccuratePreview {
+func accuratePreview() AccuratePreview {
 	ok, reason, warn := libassReady()
-	return AccuratePreview{Available: ok, Reason: reason, Warning: warn, OnVideo: onVideo}
+	return AccuratePreview{Available: ok, Reason: reason, Warning: warn}
 }
 
 func libassReady() (bool, string, string) {
@@ -61,11 +60,6 @@ func libassReady() (bool, string, string) {
 		text := string(out)
 		if !strings.Contains(text, " ass ") || !strings.Contains(text, " subtitles ") {
 			accurateWhy = "当前 ffmpeg 没有 libass，无法按播放器效果渲染"
-			return
-		}
-		enc, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders").CombinedOutput()
-		if err != nil || !strings.Contains(string(enc), "libx264") {
-			accurateWhy = "当前 ffmpeg 不能输出预览视频"
 			return
 		}
 		accurateOK = true
@@ -90,8 +84,8 @@ func cjkFontReady() bool {
 	return strings.TrimSpace(string(out)) != ""
 }
 
-// RenderClip burns one cue with libass and returns a cached mp4 path.
-func (l *Library) RenderClip(ctx context.Context, id int64, path string, startMs, endMs int64) (string, error) {
+// RenderFrame burns one subtitle moment with libass and returns a cached PNG path.
+func (l *Library) RenderFrame(ctx context.Context, id int64, path string, atMs int64) (string, error) {
 	ok, reason, _ := libassReady()
 	if !ok {
 		return "", fmt.Errorf("%s", reason)
@@ -103,14 +97,15 @@ func (l *Library) RenderClip(ctx context.Context, id int64, path string, startMs
 	if subtitleExt(t.path) == "" {
 		return "", fmt.Errorf("不是字幕文件：%s", filepath.Base(t.path))
 	}
-	startMs, endMs = clipWindow(startMs, endMs)
+	if atMs < 0 {
+		atMs = 0
+	}
 	cache := filepath.Join(l.configDir, "preview")
 	if err := os.MkdirAll(cache, 0755); err != nil {
 		return "", fmt.Errorf("无法写入预览缓存")
 	}
 	l.sweepPreviewCache(cache)
-	key := clipKey(t, startMs, endMs)
-	dst := filepath.Join(cache, key+".mp4")
+	dst := filepath.Join(cache, frameKey(t, atMs)+".png")
 	if st, err := os.Stat(dst); err == nil && st.Size() > 0 {
 		return dst, nil
 	}
@@ -125,7 +120,7 @@ func (l *Library) RenderClip(ctx context.Context, id int64, path string, startMs
 		return dst, nil
 	}
 
-	tmp, err := os.CreateTemp(cache, "clip-*.mp4")
+	tmp, err := os.CreateTemp(cache, "frame-*.png")
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +128,7 @@ func (l *Library) RenderClip(ctx context.Context, id int64, path string, startMs
 	tmp.Close()
 	defer os.Remove(tmpName)
 
-	if err := burnClip(ctx, t, startMs, endMs, tmpName); err != nil {
+	if err := burnFrame(ctx, t, atMs, tmpName); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmpName, dst); err != nil {
@@ -142,21 +137,9 @@ func (l *Library) RenderClip(ctx context.Context, id int64, path string, startMs
 	return dst, nil
 }
 
-func clipWindow(startMs, endMs int64) (int64, int64) {
-	if startMs < 0 {
-		startMs = 0
-	}
-	if endMs < startMs+minClipMs {
-		endMs = startMs + minClipMs
-	}
-	if endMs-startMs > maxClipMs {
-		endMs = startMs + maxClipMs
-	}
-	return startMs, endMs
-}
-
-func clipKey(t renderTarget, startMs, endMs int64) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\n%d\n%s\n%d\n%d\n%d", t.path, fileStamp(t.path), t.video, fileStamp(t.video), startMs, endMs)))
+func frameKey(t renderTarget, atMs int64) string {
+	w, h := previewCanvas(t.path)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%d\n%d\n%dx%d", clipCacheVer, t.path, fileStamp(t.path), atMs, w, h)))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -173,7 +156,7 @@ func (l *Library) sweepPreviewCache(dir string) {
 	}
 	cut := time.Now().Add(-clipCacheTTL)
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mp4") {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".png") && !strings.HasSuffix(e.Name(), ".mp4") && !strings.HasSuffix(e.Name(), ".jpg")) {
 			continue
 		}
 		info, err := e.Info()
@@ -183,41 +166,23 @@ func (l *Library) sweepPreviewCache(dir string) {
 	}
 }
 
-func burnClip(ctx context.Context, t renderTarget, startMs, endMs int64, dst string) error {
+func burnFrame(ctx context.Context, t renderTarget, atMs int64, dst string) error {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return fmt.Errorf("没有找到 ffmpeg")
 	}
-	start := float64(startMs) / 1000
-	dur := float64(endMs-startMs) / 1000
+	at := float64(atMs) / 1000
 	filter := subtitleFilter(t.path)
-	video := t.video
-	if video != "" {
-		if d := mediaDuration(ctx, video); d > 0 && start >= d-0.05 {
-			video = ""
-		}
-	}
-
-	var args []string
-	if video != "" {
-		args = []string{
-			"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-			"-ss", fmt.Sprintf("%.3f", start),
-			"-i", video,
-			"-t", fmt.Sprintf("%.3f", dur),
-			"-vf", fmt.Sprintf("setpts=PTS+%.3f/TB,scale=min(%d\\,iw):-2,%s", start, clipWidth, filter),
-			"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-			"-movflags", "+faststart", dst,
-		}
-	} else {
-		args = []string{
-			"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-			"-f", "lavfi",
-			"-i", fmt.Sprintf("color=c=0x10141a:s=%dx720:r=24:d=%.3f", clipWidth, dur),
-			"-vf", fmt.Sprintf("setpts=PTS+%.3f/TB,%s", start, filter),
-			"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-			"-movflags", "+faststart", dst,
-		}
+	cw, ch := previewCanvas(t.path)
+	// One still frame is enough to inspect the cue. The episode video is not decoded,
+	// and no preview video is encoded.
+	args := []string{
+		"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+		"-f", "lavfi",
+		"-i", fmt.Sprintf("color=c=0x10141a:s=%dx%d:d=0.04", cw, ch),
+		"-vf", fmt.Sprintf("setpts=PTS+%.3f/TB,%s", at, filter),
+		"-frames:v", "1",
+		dst,
 	}
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	out, err := cmd.CombinedOutput()
@@ -236,6 +201,62 @@ func burnClip(ctx context.Context, t renderTarget, startMs, endMs int64, dst str
 		return fmt.Errorf("渲染预览没有生成画面")
 	}
 	return nil
+}
+
+func previewCanvas(subPath string) (int, int) {
+	w, h := subtitlePlayRes(subPath)
+	if w < 16 || h < 16 {
+		w, h = 1280, 720
+	}
+	if h < clipMinHeight {
+		w = w * clipMinHeight / h
+		h = clipMinHeight
+	}
+	if w > clipMaxWidth {
+		h = h * clipMaxWidth / w
+		w = clipMaxWidth
+	}
+	w -= w % 2
+	h -= h % 2
+	if w < 16 {
+		w = 16
+	}
+	if h < 16 {
+		h = 16
+	}
+	return w, h
+}
+
+func subtitlePlayRes(path string) (int, int) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".ass" && ext != ".ssa" {
+		return 0, 0
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0
+	}
+	text := string(raw)
+	if len(text) > 8192 {
+		text = text[:8192]
+	}
+	var w, h int
+	for _, line := range strings.Split(text, "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "playresx":
+			w, _ = strconv.Atoi(strings.TrimSpace(val))
+		case "playresy":
+			h, _ = strconv.Atoi(strings.TrimSpace(val))
+		}
+		if w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	return w, h
 }
 
 func subtitleFilter(path string) string {
@@ -259,17 +280,4 @@ func escapeFilterPath(p string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
-}
-
-func mediaDuration(ctx context.Context, path string) float64 {
-	bin, err := exec.LookPath("ffprobe")
-	if err != nil {
-		return 0
-	}
-	out, err := exec.CommandContext(ctx, bin, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path).Output()
-	if err != nil {
-		return 0
-	}
-	d, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
-	return d
 }

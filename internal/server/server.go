@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 	"dualsub/internal/subtitle"
 )
 
-//go:embed web/*
+//go:embed all:web
 var webFS embed.FS
 
 type Server struct {
@@ -98,6 +99,7 @@ func New(roots []string) (*Server, error) {
 func (s *Server) Handler() http.Handler { return s.mux }
 
 func (s *Server) routes() {
+	_ = mime.AddExtensionType(".js", "text/javascript")
 	static, _ := fs.Sub(webFS, "web")
 	s.mux.Handle("/", http.FileServer(http.FS(static)))
 	s.mux.HandleFunc("/api/roots", s.handleRoots)

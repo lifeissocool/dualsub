@@ -8,7 +8,11 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/dualsub .
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates ffmpeg tzdata libarchive-tools fontconfig font-noto-cjk
+RUN apk add --no-cache ca-certificates ffmpeg tzdata libarchive-tools fontconfig font-droid-nonlatin \
+ && mkdir -p /usr/share/fonts/dualsub \
+ && mv /usr/share/fonts/droid-nonlatin/DroidSansFallbackFull.ttf /usr/share/fonts/dualsub/ \
+ && apk del font-droid-nonlatin \
+ && fc-cache -f
 COPY --from=build /out/dualsub /usr/local/bin/dualsub
 
 ENV DUALSUB_ADDR=:8787 \

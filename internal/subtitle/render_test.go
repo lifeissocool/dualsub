@@ -39,8 +39,11 @@ Dialogue: 0,0:00:04.00,0:00:05.00,Pri,,0,0,0,,{\move(100,900,800,900,0,500)}走�
 	if len(ev.Spans) != 2 || ev.Spans[0].Style == nil || ev.Spans[0].Style.Color != "#FFFF00" {
 		t.Fatalf("spans %+v", ev.Spans)
 	}
-	if len(ev.K) != 1 || ev.K[0].At != 0 {
+	if len(ev.K) != 1 || ev.K[0].At != 0 || ev.K[0].Color != "#FF0000" {
 		t.Fatalf("karaoke %+v", ev.K)
+	}
+	if ev.Style.SecondaryColor != "#FF0000" {
+		t.Fatalf("secondary colour %q", ev.Style.SecondaryColor)
 	}
 	if doc.Cues[1].Events[0].Move == nil || doc.Cues[1].Events[0].Move.T2 != 500 {
 		t.Fatalf("move %+v", doc.Cues[1].Events[0].Move)
@@ -48,8 +51,48 @@ Dialogue: 0,0:00:04.00,0:00:05.00,Pri,,0,0,0,,{\move(100,900,800,900,0,500)}走�
 	if got := doc.Cues[1].Events[0].Spans[0].Text; got != "走吧\n第二行" {
 		t.Fatalf("line break %q", got)
 	}
-	if !doc.Approx {
-		t.Fatal("\\t animation should mark the preview as approximate")
+	if doc.Approx {
+		t.Fatal("supported \\t scale animation should not mark the preview approximate")
+	}
+	if len(ev.Spans[0].Tweens) != 1 || ev.Spans[0].Tweens[0].ScaleX == nil || *ev.Spans[0].Tweens[0].ScaleX != 120 {
+		t.Fatalf("scale tween %+v", ev.Spans[0].Tweens)
+	}
+}
+
+func TestBuildRenderDocTypewriter(t *testing.T) {
+	ass := `[Script Info]
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Pri,Arial,64,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,3,1,2,40,40,60,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.40,0:00:02.00,Pri,,0,0,0,,{\alpha&HFF&\t(0,80,\alpha&H00&)}厨{\alpha&HFF&\t(80,160,\alpha&H00&)}房
+`
+	doc := BuildRenderDoc("tw.ass", ass, DefaultStyle())
+	if doc.Approx {
+		t.Fatal("typewriter alpha tweens should be previewable")
+	}
+	if len(doc.Cues) != 1 || len(doc.Cues[0].Events) != 1 {
+		t.Fatalf("cues %+v", doc.Cues)
+	}
+	spans := doc.Cues[0].Events[0].Spans
+	if len(spans) != 2 || spans[0].Text != "厨" || spans[1].Text != "房" {
+		t.Fatalf("spans %+v", spans)
+	}
+	for i, sp := range spans {
+		if sp.Style == nil || sp.Style.Alpha != 0 {
+			t.Fatalf("span %d should start hidden: %+v", i, sp.Style)
+		}
+		if len(sp.Tweens) != 1 || sp.Tweens[0].Alpha == nil || *sp.Tweens[0].Alpha != 1 {
+			t.Fatalf("span %d tween %+v", i, sp.Tweens)
+		}
+	}
+	if spans[0].Tweens[0].T1 != 0 || spans[0].Tweens[0].T2 != 80 || spans[1].Tweens[0].T1 != 80 || spans[1].Tweens[0].T2 != 160 {
+		t.Fatalf("tween times %+v %+v", spans[0].Tweens[0], spans[1].Tweens[0])
 	}
 }
 

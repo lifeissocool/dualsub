@@ -591,6 +591,7 @@ function closeModal() {
 }
 function drawModal() {
   if (!M) return;
+  if (M.kind === "render") stopRenderPreview();
   const prev = $("libModal").querySelector(".lb-modal-body");
   const top = prev ? prev.scrollTop : 0;
   const v = M.view();
@@ -2003,21 +2004,37 @@ let renderPreviewTimer = null;
 let renderKaraTimers = [];
 let renderClipSeq = 0;
 let renderClipURL = "";
-function stopRenderPreview() {
+function stopRenderPreview(keepImage) {
   if (renderPreviewTimer) { clearTimeout(renderPreviewTimer); renderPreviewTimer = null; }
   renderKaraTimers.forEach((id) => clearTimeout(id));
   renderKaraTimers = [];
   renderClipSeq += 1;
-  const video = $("renderVideo");
-  if (video) {
-    video.pause();
-    video.removeAttribute("src");
-    video.load();
-  }
-  if (renderClipURL) {
+  if (!keepImage && renderClipURL) {
     URL.revokeObjectURL(renderClipURL);
     renderClipURL = "";
   }
+}
+
+function cueStayMs(cue) {
+  return Math.max(1600, Math.min(5000, ((cue && cue.endMs) || 0) - ((cue && cue.startMs) || 0) || 2200));
+}
+
+function scheduleNextCue(idx, cues) {
+  renderPreviewTimer = setTimeout(() => {
+    if (!M || M.kind !== "render") return;
+    M.cueIdx = (idx + 1) % cues.length;
+    paintRenderStage();
+  }, cueStayMs(cues[idx]));
+}
+
+function renderFrameURL(cue) {
+  const q = new URLSearchParams({
+    at: String(cueFrameMs(cue)),
+    stamp: String((M && M.stamp) || 0),
+  });
+  return M && M.src && M.src.id
+    ? `/api/library/subs/${M.src.id}/render/frame?${q}`
+    : `/api/library/render/frame?path=${encodeURIComponent((M && M.src && M.src.path) || "")}&${q}`;
 }
 
 const RENDER_MODE_KEY = "dualsub.renderMode";
@@ -2043,31 +2060,91 @@ function outlineShadow(st, scale) {
   const sh = Math.max(0, (st.shadow || 0) * scale);
   const parts = [];
   if (w > 0) {
-    const c = rgba(st.outlineColor, st.outlineAlpha);
-    const r = Math.max(1, Math.round(w));
-    parts.push(`0 0 ${r}px ${c}`, `0 0 ${r}px ${c}`, `${Math.max(1, Math.round(w * 0.6))}px ${Math.max(1, Math.round(w * 0.6))}px 0 ${c}`);
+    const c = rgba(st.outlineColor, st.outlineAlpha == null ? 1 : st.outlineAlpha);
+    const r = Math.max(0.6, w);
+    parts.push(`0 0 ${r}px ${c}`, `0 0 ${r}px ${c}`, `${Math.max(0.6, w * 0.7)}px ${Math.max(0.6, w * 0.7)}px 0 ${c}`);
   }
-  if (sh > 0) parts.push(`${Math.round(sh)}px ${Math.round(sh)}px ${Math.max(1, Math.round(sh))}px ${rgba(st.backColor, st.backAlpha)}`);
+  if (sh > 0) parts.push(`${sh}px ${sh}px ${Math.max(0.6, sh)}px ${rgba(st.backColor, st.backAlpha == null ? 0.6 : st.backAlpha)}`);
   return parts.join(", ") || "none";
 }
 
-function spanHtml(span, base, scale, karaColor) {
+function spanHtml(span, base, scale, karaColor, drawScale) {
   const st = span.style || base;
-  const size = Math.max(8, (st.size || base.size || 24) * scale);
+  const size = Math.max(1, (st.size || base.size || 24) * scale);
   const sx = (st.scaleX || 100) / 100;
   const sy = (st.scaleY || 100) / 100;
+  const fill = karaColor || st.color || base.color || "#FFFFFF";
+  const alpha = st.alpha == null ? (base.alpha == null ? 1 : base.alpha) : st.alpha;
+  const blur = span.blur || 0;
+  const rot = st.angle ? ` rotate(${-st.angle}deg)` : "";
+  // \alpha hides the glyph and its outline together. Opacity reveals both, so the outline keeps its visible colour.
+  const outlineSt = (span.tweens || []).some((tw) => tw.alpha != null)
+    ? { ...st, outlineAlpha: base.outlineAlpha, backAlpha: base.backAlpha }
+    : st;
   const style = [
     `font-family:${st.font || base.font || "sans-serif"},sans-serif`,
     `font-size:${size}px`,
-    `color:${rgba(st.color, st.alpha)}`,
+    `color:${rgba(fill, 1)}`,
+    `opacity:${alpha}`,
     `font-weight:${st.bold ? 700 : 400}`,
     `font-style:${st.italic ? "italic" : "normal"}`,
     `letter-spacing:${(st.spacing || 0) * scale}px`,
-    sx !== 1 || sy !== 1 ? `display:inline-block;transform:scale(${sx},${sy})` : "",
-    karaColor ? `color:${rgba(karaColor, st.alpha)}` : "",
+    `text-shadow:${outlineShadow(outlineSt, drawScale || scale)}`,
+    (sx !== 1 || sy !== 1 || rot) ? `display:inline-block;transform:scale(${sx},${sy})${rot}` : "",
+    blur ? `filter:blur(${Math.min(8, blur) * (drawScale || scale)}px)` : "",
   ].filter(Boolean).join(";");
   const text = h(span.text || "").replaceAll("\n", "<br>");
   return `<span style="${style}">${text}</span>`;
+}
+
+function spanTransform(st, scaleX, scaleY, angle) {
+  const sx = (scaleX == null ? (st.scaleX || 100) : scaleX) / 100;
+  const sy = (scaleY == null ? (st.scaleY || 100) : scaleY) / 100;
+  const rot = angle == null ? (st.angle || 0) : angle;
+  return `scale(${sx},${sy})${rot ? ` rotate(${-rot}deg)` : ""}`;
+}
+
+function playSpanTweens(line, ev, scale, drawScale) {
+  const base = ev.style || {};
+  [...line.children].forEach((el, i) => {
+    const span = (ev.spans || [])[i];
+    if (!span || !(span.tweens || []).length) return;
+    const st = span.style || base;
+    let alpha = st.alpha == null ? (base.alpha == null ? 1 : base.alpha) : st.alpha;
+    let scaleX = st.scaleX || 100;
+    let scaleY = st.scaleY || 100;
+    let angle = st.angle || 0;
+    let blur = span.blur || 0;
+    let size = st.size || base.size || 24;
+    let color = st.color || base.color || "#FFFFFF";
+    (span.tweens || []).forEach((tw) => {
+      const t1 = Math.max(0, tw.t1 || 0);
+      const t2 = Math.max(t1 + 1, tw.t2 || t1 + 1);
+      const from = {
+        opacity: alpha,
+        transform: spanTransform(st, scaleX, scaleY, angle),
+        filter: blur ? `blur(${Math.min(8, blur) * drawScale}px)` : "blur(0px)",
+        fontSize: `${Math.max(1, size * scale)}px`,
+        color: rgba(color, 1),
+      };
+      if (tw.alpha != null) alpha = tw.alpha;
+      if (tw.scaleX != null) scaleX = tw.scaleX;
+      if (tw.scaleY != null) scaleY = tw.scaleY;
+      if (tw.angle != null) angle = tw.angle;
+      if (tw.blur != null) blur = tw.blur;
+      if (tw.size != null) size = tw.size;
+      if (tw.color) color = tw.color;
+      const to = {
+        opacity: alpha,
+        transform: spanTransform(st, scaleX, scaleY, angle),
+        filter: blur ? `blur(${Math.min(8, blur) * drawScale}px)` : "blur(0px)",
+        fontSize: `${Math.max(1, size * scale)}px`,
+        color: rgba(color, 1),
+      };
+      el.style.display = "inline-block";
+      el.animate([from, to], { delay: t1, duration: t2 - t1, fill: "forwards", easing: "linear" });
+    });
+  });
 }
 
 function placeRenderLine(el, ev, doc, stage, scale) {
@@ -2127,6 +2204,10 @@ function paintRenderStage() {
     paintAccurateStage();
     return;
   }
+  paintApproxStage();
+}
+
+function paintApproxStage() {
   const stage = $("renderStage");
   if (!stage) return;
   stopRenderPreview();
@@ -2138,23 +2219,27 @@ function paintRenderStage() {
   const idx = ((M.cueIdx || 0) % cues.length + cues.length) % cues.length;
   M.cueIdx = idx;
   const cue = cues[idx];
-  const scale = stage.clientWidth / (M.doc.playResX || 1920);
   stage.innerHTML = "";
+  const scale = stage.clientWidth / (M.doc.playResX || 1920);
   (cue.events || []).forEach((ev) => {
     const st = ev.style || {};
     const line = document.createElement("div");
     line.className = "lb-render-line" + (st.borderStyle === 3 ? " box" : "");
     line.style.zIndex = String(10 + (ev.layer || 0));
-    line.style.textShadow = st.borderStyle === 3 ? "none" : outlineShadow(st, scale);
-    line.style.filter = ev.blur ? `blur(${Math.min(8, ev.blur) * scale}px)` : "";
-    if (st.borderStyle === 3) line.style.background = rgba(st.backColor, Math.max(0.2, st.backAlpha || 0.6));
+    const baseSize = st.size || 24;
+    const drawScale = Math.max(scale, 13 / baseSize);
+    if (st.borderStyle === 3) line.style.background = rgba(st.backColor || "#000000", st.backAlpha == null ? 0.6 : st.backAlpha);
     const kara = ev.k || [];
     line.innerHTML = (ev.spans || []).map((sp, i) => {
       const hit = kara.find((k) => i >= k.from && i < k.to);
-      return spanHtml(sp, st, scale, hit ? hit.color : "");
+      return spanHtml(sp, st, scale, hit ? hit.color : "", drawScale);
     }).join("");
+    if (st.borderStyle === 3) {
+      [...line.children].forEach((child) => { child.style.textShadow = "none"; });
+    }
     stage.appendChild(line);
     placeRenderLine(line, ev, M.doc, stage, scale);
+    playSpanTweens(line, ev, scale, drawScale);
     const fadeIn = ev.fadeIn || 0;
     const fadeOut = ev.fadeOut || 0;
     const dur = Math.max(200, (cue.endMs || 0) - (cue.startMs || 0));
@@ -2171,7 +2256,7 @@ function paintRenderStage() {
       renderKaraTimers.push(setTimeout(() => {
         if (!line.isConnected) return;
         [...line.children].forEach((child, i) => {
-          if (i >= k.from && i < k.to) child.style.color = rgba((ev.spans[i] && ev.spans[i].style && ev.spans[i].style.color) || st.color, st.alpha);
+          if (i >= k.from && i < k.to) child.style.color = rgba((ev.spans[i] && ev.spans[i].style && ev.spans[i].style.color) || st.color, 1);
         });
       }, k.at || 0));
     });
@@ -2182,12 +2267,7 @@ function paintRenderStage() {
     if (M.doc.approx) bits.push("部分特效为近似");
     counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${bits.join(" · ")}`;
   }
-  const stay = Math.max(1600, Math.min(5000, (cue.endMs || 0) - (cue.startMs || 0) || 2200));
-  renderPreviewTimer = setTimeout(() => {
-    if (!M || M.kind !== "render") return;
-    M.cueIdx = (idx + 1) % cues.length;
-    paintRenderStage();
-  }, stay);
+  scheduleNextCue(idx, cues);
 }
 
 function renderModeBar() {
@@ -2202,15 +2282,17 @@ function renderModeBar() {
   </div>`;
 }
 
+function cueFrameMs(cue) {
+  const start = (cue && cue.startMs) || 0;
+  const end = (cue && cue.endMs) || start;
+  if (end <= start) return start;
+  return Math.round(start + (end - start) / 2);
+}
+
 function renderPreviewNote() {
   if (activeRenderMode() === "libass") {
-    const bits = ["用 libass 按播放器方式渲染当前这一句。"];
-    bits.push(M.accurate && M.accurate.onVideo ? "有对应视频时叠在画面上。" : "没有可用视频时画在深色底上。");
+    const bits = ["用 libass 按播放器方式渲染当前这一句，只画一张静帧。会按句子时长自动切到下一句，也可以点上一句、下一句。"];
     bits.push("SRT / VTT 使用 libass 的默认样式。");
-    if (M.doc && (M.doc.cues || [])[M.cueIdx || 0]) {
-      const cue = M.doc.cues[M.cueIdx || 0];
-      if ((cue.endMs || 0) - (cue.startMs || 0) > 8000) bits.push("这一句较长，先播放前 8 秒。");
-    }
     const warn = M.accurate && M.accurate.warning ? `<div class="lb-note warn">${h(M.accurate.warning)}</div>` : "";
     return `${warn}<div class="muted">${bits.join("")}</div>`;
   }
@@ -2218,7 +2300,7 @@ function renderPreviewNote() {
     return `<div class="lb-note warn">${h(M.accurate.reason || "播放器效果暂时不可用")}</div>`;
   }
   return M.doc && M.doc.approx
-    ? `<div class="lb-note">这是按字幕文件近似画出来的效果。旋转、定位、颜色、描边、淡入淡出和常见逐字会尽量还原；\\t 动画、绘图和三维旋转不会完整显示。</div>`
+    ? `<div class="lb-note">这是按字幕文件近似画出来的效果。打字机、淡入淡出、定位、颜色、描边和常见逐字会尽量还原；绘图和三维旋转不会完整显示。</div>`
     : `<div class="muted">按字幕文件里的样式近似预览，方便检查位置和双语排版。</div>`;
 }
 
@@ -2226,9 +2308,9 @@ async function paintAccurateStage() {
   if (!M || M.kind !== "render" || !M.doc) return;
   const stage = $("renderStage");
   if (!stage) return;
-  stopRenderPreview();
   const cues = M.doc.cues || [];
   if (!cues.length) {
+    stopRenderPreview();
     stage.innerHTML = `<div class="empty">没有可预览的字幕</div>`;
     return;
   }
@@ -2236,19 +2318,17 @@ async function paintAccurateStage() {
   M.cueIdx = idx;
   const cue = cues[idx];
   const counter = $("renderCueCounter");
-  if (counter) counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${cue.startMs}–${cue.endMs} ms · 播放器效果`;
-  stage.innerHTML = `<div class="empty">正在渲染这一句…</div>`;
+  const keepImage = !!stage.querySelector("img");
+  stopRenderPreview(keepImage);
+  if (!keepImage) {
+    if (counter) counter.textContent = "正在按播放器效果渲染…";
+    stage.innerHTML = `<div class="empty">正在渲染这一句…</div>`;
+  } else if (counter) {
+    counter.textContent = "正在切换下一句…";
+  }
   const seq = renderClipSeq;
-  const q = new URLSearchParams({
-    start: String(cue.startMs || 0),
-    end: String(cue.endMs || 0),
-    stamp: String(M.stamp || 0),
-  });
-  const url = M.src && M.src.id
-    ? `/api/library/subs/${M.src.id}/render/clip?${q}`
-    : `/api/library/render/clip?path=${encodeURIComponent((M.src && M.src.path) || "")}&${q}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(renderFrameURL(cue));
     if (!res.ok) {
       let msg = "渲染失败";
       try { msg = (await res.json()).error || msg; } catch (_) { /* keep default */ }
@@ -2256,19 +2336,21 @@ async function paintAccurateStage() {
     }
     const blob = await res.blob();
     if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
-    renderClipURL = URL.createObjectURL(blob);
-    stage.innerHTML = `<video id="renderVideo" playsinline muted autoplay></video>`;
-    const video = $("renderVideo");
-    video.src = renderClipURL;
-    video.onended = () => {
-      if (!M || M.kind !== "render" || activeRenderMode() !== "libass") return;
-      M.cueIdx = (idx + 1) % cues.length;
-      paintRenderStage();
-    };
-    video.onerror = () => {
-      if (seq === renderClipSeq) stage.innerHTML = `<div class="lb-note warn">这一句的预览视频无法播放</div>`;
-    };
-    await video.play().catch(() => {});
+    const nextURL = URL.createObjectURL(blob);
+    if (renderClipURL) URL.revokeObjectURL(renderClipURL);
+    renderClipURL = nextURL;
+    stage.innerHTML = `<img alt="播放器效果" src="${renderClipURL}">`;
+    const img = stage.querySelector("img");
+    if (img) {
+      img.onload = () => {
+        if (img.naturalWidth && img.naturalHeight) stage.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+      };
+    }
+    if (counter) {
+      counter.textContent = `第 ${idx + 1} / ${cues.length} 句 · ${cue.startMs}–${cue.endMs} ms · 播放器效果`;
+    }
+    scheduleNextCue(idx, cues);
+    if (cues.length > 1) fetch(renderFrameURL(cues[(idx + 1) % cues.length])).then((r) => r.blob()).catch(() => {});
   } catch (err) {
     if (!M || M.kind !== "render" || seq !== renderClipSeq) return;
     stage.innerHTML = `<div class="lb-note warn">${h(err.message)}</div>`;
@@ -3049,16 +3131,18 @@ const ACT = {
   previewSub(id) { previewSub(Number(id)); },
   renderSub(id) { openRenderPreview({ id: Number(id) }); },
   renderOutput(path) { openRenderPreview({ path }); },
-  renderPrev() { if (M && M.kind === "render") { M.cueIdx = (M.cueIdx || 0) - 1; paintRenderStage(); } },
-  renderNext() { if (M && M.kind === "render") { M.cueIdx = (M.cueIdx || 0) + 1; paintRenderStage(); } },
+  renderPrev() {
+    if (!M || M.kind !== "render") return;
+    M.cueIdx = (M.cueIdx || 0) - 1;
+    paintRenderStage();
+  },
+  renderNext() {
+    if (!M || M.kind !== "render") return;
+    M.cueIdx = (M.cueIdx || 0) + 1;
+    paintRenderStage();
+  },
   renderReplay() {
     if (!M || M.kind !== "render") return;
-    const video = $("renderVideo");
-    if (activeRenderMode() === "libass" && video && video.readyState >= 2) {
-      video.currentTime = 0;
-      video.play().catch(() => {});
-      return;
-    }
     paintRenderStage();
   },
   renderModeApprox() {
