@@ -2,6 +2,7 @@ package library
 
 import (
 	"testing"
+	"time"
 
 	"dualsub/internal/online"
 	"dualsub/internal/subtitle"
@@ -143,6 +144,23 @@ func TestVersionTag(t *testing.T) {
 	}
 }
 
+func TestPickExtractSubsByID(t *testing.T) {
+	subs := []Sub{
+		{ID: 2, Kind: "embedded", Lang: "en", Label: "SDH"},
+		{ID: 3, Kind: "embedded", Lang: "en", Label: "eng"},
+		{ID: 4, Kind: "embedded", Lang: "zh"},
+		{ID: 5, Kind: "file", Origin: "mkv", Lang: "en"},
+	}
+	got := pickExtractSubs(subs, map[string]bool{"en": true}, []int64{3})
+	if len(got) != 1 || got[0].ID != 3 {
+		t.Fatalf("sub id should extract only that track: %+v", got)
+	}
+	got = pickExtractSubs(subs, map[string]bool{"en": true}, nil)
+	if len(got) != 2 {
+		t.Fatalf("language filter should still take every English track: %+v", got)
+	}
+}
+
 func TestPickSubAuto(t *testing.T) {
 	subs := []Sub{
 		{ID: 1, Kind: "file", Origin: "assrt", Lang: "zh"},
@@ -150,9 +168,10 @@ func TestPickSubAuto(t *testing.T) {
 		{ID: 3, Kind: "embedded", Origin: "embedded", Lang: "zh"},
 		{ID: 4, Kind: "embedded", Origin: "embedded", Lang: "en", Bitmap: true},
 		{ID: 5, Kind: "file", Origin: "mkv", Lang: "en"},
+		{ID: 6, Kind: "embedded", Origin: "embedded", Lang: "en"},
 	}
-	if s := pickSub(subs, Slot{Lang: "zh", Rule: "auto"}); s == nil || s.ID != 3 {
-		t.Fatalf("zh auto picked %+v", s)
+	if s := pickSub(subs, Slot{Lang: "zh", Rule: "auto"}); s == nil || s.ID != 1 {
+		t.Fatalf("zh auto should prefer the file subtitle, picked %+v", s)
 	}
 	if s := pickSub(subs, Slot{Lang: "zh-tw", Rule: "auto"}); s == nil || s.ID != 2 {
 		t.Fatalf("zh-tw auto picked %+v", s)
@@ -163,8 +182,37 @@ func TestPickSubAuto(t *testing.T) {
 	if s := pickSub(subs, Slot{Lang: "zh", Rule: "file|assrt|zh"}); s == nil || s.ID != 1 {
 		t.Fatalf("rule picked %+v", s)
 	}
+	opts := ruleOptions(map[int64][]Sub{1: subs}, "en")
+	if len(opts) < 2 || opts[0].Value != "file|mkv|en" || opts[len(opts)-1].Value != "embedded|embedded|en" {
+		t.Fatalf("english options should list the extracted file before the embedded track: %+v", opts)
+	}
+	if s := pickFxSub(subs, FxRequest{Lang: "en", Rule: "auto"}); s == nil || s.ID != 5 {
+		t.Fatalf("fx auto should prefer the extracted English file, picked %+v", s)
+	}
 	if st := computeStatus(Episode{}, subs); st != "merge" {
 		t.Fatalf("status %s", st)
+	}
+}
+
+func TestAITimeoutNormalize(t *testing.T) {
+	s := defaultSettings()
+	if s.AI.TimeoutSec != 180 {
+		t.Fatalf("default timeout %d", s.AI.TimeoutSec)
+	}
+	s.AI.TimeoutSec = 0
+	if got := s.normalize("/lib", nil).AI.TimeoutSec; got != 180 {
+		t.Fatalf("empty timeout = %d", got)
+	}
+	s.AI.TimeoutSec = 5
+	if got := s.normalize("/lib", nil).AI.TimeoutSec; got != 30 {
+		t.Fatalf("short timeout = %d", got)
+	}
+	s.AI.TimeoutSec = 9000
+	if got := s.normalize("/lib", nil).AI.TimeoutSec; got != 3600 {
+		t.Fatalf("long timeout = %d", got)
+	}
+	if got := (AIConfig{TimeoutSec: 600}).RequestTimeout(); got != 600*time.Second {
+		t.Fatalf("request timeout %s", got)
 	}
 }
 

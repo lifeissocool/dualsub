@@ -590,7 +590,10 @@ func (s *Server) libAITest(w http.ResponseWriter, r *http.Request) {
 	if in.Temperature <= 0 {
 		in.Temperature = 0.3
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	if in.TimeoutSec <= 0 {
+		in.TimeoutSec = cur.TimeoutSec
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), in.RequestTimeout())
 	defer cancel()
 	out, err := library.TestAI(ctx, in)
 	reply(w, map[string]any{"reply": out}, err)

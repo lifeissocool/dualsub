@@ -91,6 +91,29 @@ func TestTaskLogTagsItems(t *testing.T) {
 	}
 }
 
+func TestBroadcastKeepsLatestWhenSubscriberIsSlow(t *testing.T) {
+	m := NewManager()
+	ch, cancel := m.Subscribe()
+	defer cancel()
+	for i := 0; i < 30; i++ {
+		m.broadcast(Snapshot{ID: "j", Status: StatusRunning, Done: i})
+	}
+	m.broadcast(Snapshot{ID: "j", Status: StatusDone, Done: 1, Message: "全部完成"})
+	deadline := time.Now().Add(time.Second)
+	var last Snapshot
+	for time.Now().Before(deadline) {
+		select {
+		case last = <-ch:
+			if last.Status == StatusDone {
+				return
+			}
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	t.Fatalf("finished snapshot was dropped, last status %s done %d", last.Status, last.Done)
+}
+
 func TestStartTaskNCancel(t *testing.T) {
 	m := NewManager()
 	items := make([]TaskItem, 5)

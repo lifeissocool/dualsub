@@ -75,7 +75,8 @@ func ParseName(input string) ParsedName {
 
 func isMediaExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".mkv", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".webm", ".wmv", ".flv", ".rmvb",
+	case ".mkv", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".webm", ".wmv", ".asf",
+		".flv", ".f4v", ".rm", ".rmvb", ".mpg", ".mpeg", ".vob", ".3gp", ".ogv",
 		".srt", ".ass", ".ssa", ".vtt", ".sub", ".zip", ".rar", ".7z":
 		return true
 	}

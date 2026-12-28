@@ -231,7 +231,6 @@ var (
 	trailingSE = regexp.MustCompile(`(?i)\s*S\d{1,2}E\d{1,3}$`)
 	seasonDir  = regexp.MustCompile(`(?i)^(?:s|season\s*|第)\s*(\d{1,2})\s*季?$`)
 	workDirRe  = regexp.MustCompile(`^(.*?)\s*\((\d{4})\)$`)
-	fxNameRe   = regexp.MustCompile(`\.fx(\.\d+)?$`)
 )
 
 func parseVideo(path string) (title string, year int, tv bool, season, episode int) {
@@ -421,11 +420,21 @@ func (l *Library) importBeside(ep Episode, files []string) int {
 				}
 				_ = l.updateSubMeta(s)
 			}
+			l.repairFxRecord(&s, f)
 			continue
 		}
 		base := filepath.Base(f)
 		ext := filepath.Ext(base)
+		if _, isFx := parseFxPath(f); isFx {
+			if linked := l.linkBesideFx(w, ep, f, st); linked {
+				continue
+			}
+		}
 		lib := filepath.Join(l.episodeLibDir(w, ep), strings.TrimSuffix(base, ext)+".beside"+strings.ToLower(ext))
+		if _, isFx := parseFxPath(f); isFx {
+			// Keep the effect filename. A second ".beside" copy hides the preset slug from later scans.
+			lib = filepath.Join(l.episodeLibDir(w, ep), base)
+		}
 		if err := copyDecoded(f, lib); err != nil {
 			lib = ""
 		}
@@ -436,16 +445,18 @@ func (l *Library) importBeside(ep Episode, files []string) int {
 				s.EpisodeID = ep.ID
 				l.describeInto(&s, f)
 				s.Mtime = st.ModTime().Unix()
+				l.repairFxRecord(&s, f)
 				_ = l.updateSubMeta(s)
 				continue
 			}
 		}
 		besideOrigin := "beside"
-		if fxNameRe.MatchString(strings.ToLower(strings.TrimSuffix(base, ext))) {
+		if _, isFx := parseFxPath(f); isFx {
 			besideOrigin = "fx"
 		}
 		s := Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1, Origin: besideOrigin, LibPath: lib, BesidePath: f, Mtime: st.ModTime().Unix()}
 		l.describeInto(&s, f)
+		l.repairFxRecord(&s, f)
 		if _, err := l.insertSub(s); err == nil {
 			added++
 		}
@@ -505,6 +516,7 @@ func (l *Library) scanLibRoot(ctx context.Context) int {
 					s.Mtime = st.ModTime().Unix()
 					_ = l.updateSubMeta(s)
 				}
+				l.repairFxRecord(&s, p)
 				return nil
 			}
 			if l.attachLibFile(root, p, st) {
@@ -588,8 +600,12 @@ func (l *Library) attachLibFile(root, p string, st os.FileInfo) bool {
 			origin = tokens[len(tokens)-1]
 		}
 	}
+	if _, isFx := parseFxPath(p); isFx {
+		origin = "fx"
+	}
 	s := Sub{EpisodeID: ep.ID, Kind: "file", TrackNo: -1, Origin: origin, LibPath: p, Mtime: st.ModTime().Unix()}
 	l.describeInto(&s, p)
+	l.repairFxRecord(&s, p)
 	if _, err := l.insertSub(s); err != nil {
 		return false
 	}

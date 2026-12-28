@@ -43,15 +43,15 @@ const fxKeepASS = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer,
 func TestFxConflictKeepsOldEffects(t *testing.T) {
 	l, w, ep, mediaDir := newFxKeepLib(t)
 
-	gen := func(text, label string) Sub {
-		s, err := l.storeFxSub(w, ep, "text:"+text+"\n"+fxKeepASS, "bi", label, true)
+	gen := func(text, slug, label string) Sub {
+		s, err := l.storeFxSub(w, ep, "text:"+text+"\n"+fxKeepASS, "bi", slug, label, true)
 		if err != nil {
 			t.Fatalf("storeFxSub: %v", err)
 		}
 		return s
 	}
-	first := gen("one", "预设A")
-	second := gen("two", "预设B")
+	first := gen("one", "preset-a", "预设A")
+	second := gen("two", "preset-b", "预设B")
 	if first.ID == second.ID {
 		t.Fatal("keep mode must create a second subtitle record")
 	}
@@ -63,11 +63,15 @@ func TestFxConflictKeepsOldEffects(t *testing.T) {
 			t.Fatalf("missing %s", p)
 		}
 	}
-	if want := filepath.Join(mediaDir, "The.Bear.S01E01.chs-eng.fx.ass"); first.BesidePath != want {
+	if want := filepath.Join(mediaDir, "The.Bear.S01E01.chs-eng.fx.preset-a.ass"); first.BesidePath != want {
 		t.Fatalf("first beside = %s, want %s", first.BesidePath, want)
 	}
-	if filepath.Base(second.BesidePath) != "The.Bear.S01E01.chs-eng.fx.2.ass" {
+	if filepath.Base(second.BesidePath) != "The.Bear.S01E01.chs-eng.fx.preset-b.ass" {
 		t.Fatalf("second beside = %s", second.BesidePath)
+	}
+	same := gen("one-again", "preset-a", "预设A")
+	if filepath.Base(same.BesidePath) != "The.Bear.S01E01.chs-eng.fx.preset-a.2.ass" {
+		t.Fatalf("same preset beside = %s", same.BesidePath)
 	}
 	if raw, _ := os.ReadFile(first.BesidePath); string(raw[:8]) != "text:one" {
 		t.Fatalf("first beside file was overwritten: %q", raw)
@@ -79,8 +83,8 @@ func TestFxConflictKeepsOldEffects(t *testing.T) {
 	if _, err := l.SaveSettings(st); err != nil {
 		t.Fatal(err)
 	}
-	third := gen("three", "预设C")
-	fourth := gen("four", "预设D")
+	third := gen("three", "preset-a", "预设A")
+	fourth := gen("four", "preset-a", "预设A")
 	if third.ID != fourth.ID {
 		t.Fatalf("overwrite mode should reuse the record: %d vs %d", third.ID, fourth.ID)
 	}

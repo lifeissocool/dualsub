@@ -172,8 +172,12 @@ type EpisodeView struct {
 
 func viewSub(s Sub) SubView {
 	originLbl := OriginLabel(s.Origin)
-	if s.Origin == "fx" && s.Label != "" {
-		originLbl = "特效 · " + s.Label
+	if s.Origin == "fx" {
+		if s.Label != "" && !fxLabelIsFilename(s.Label) {
+			originLbl = "特效 · " + s.Label
+		} else {
+			originLbl = "特效字幕"
+		}
 	}
 	v := SubView{Sub: s, LangLabel: LangLabel(s.Lang), OriginLabel: originLbl, Beside: s.BesidePath != "", InLibrary: s.LibPath != ""}
 	switch {

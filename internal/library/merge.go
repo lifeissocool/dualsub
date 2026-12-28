@@ -103,13 +103,23 @@ func ruleOptions(all map[int64][]Sub, lang string) []RuleOption {
 	for k, n := range counts {
 		out = append(out, RuleOption{Value: k, Label: labels[k], Count: n})
 	}
+	sortRuleOptions(out)
+	return out
+}
+
+// sortRuleOptions lists existing file subtitles before embedded tracks, matching auto pick order.
+func sortRuleOptions(out []RuleOption) {
 	sort.Slice(out, func(i, j int) bool {
+		ei := strings.HasPrefix(out[i].Value, "embedded|")
+		ej := strings.HasPrefix(out[j].Value, "embedded|")
+		if ei != ej {
+			return !ei
+		}
 		if out[i].Count != out[j].Count {
 			return out[i].Count > out[j].Count
 		}
 		return out[i].Value < out[j].Value
 	})
-	return out
 }
 
 func biLang(a, b string) (string, error) {
@@ -267,6 +277,7 @@ func (l *Library) mergeEpisode(ctx context.Context, e Episode, req MergeRequest,
 	if err != nil {
 		return job.TaskResult{}, err
 	}
+	report(0.32, "字幕已就绪")
 	var pc, qc []subtitle.Cue
 	if p != nil {
 		pc = cues[p.ID]
@@ -427,11 +438,13 @@ func (l *Library) translateTo(ctx context.Context, e Episode, src Sub, to, mode,
 		return job.TaskResult{}, err
 	}
 	report(0.01, "读取字幕")
+	job.Logf(ctx, job.LogInfo, "翻译来源：%s", brief(&src).Label)
 	cues, err := l.loadCues(ctx, e, []Sub{src}, func(f float64) { report(f*0.2, "提取内封字幕") })
 	if err != nil {
 		return job.TaskResult{}, err
 	}
 	orig := cues[src.ID]
+	report(0.2, fmt.Sprintf("字幕已就绪，%d 条", len(orig)))
 	tr, err := l.translateCues(ctx, w, orig, to, func(done, total int) {
 		report(0.2+0.78*float64(done)/float64(total), fmt.Sprintf("AI 翻译 %d/%d", done, total))
 	})
@@ -454,6 +467,8 @@ func (l *Library) translateTo(ctx context.Context, e Episode, src Sub, to, mode,
 		}
 		text, ext = cuesText(subtitle.MergeStyled(primary, secondary, style), style)
 	}
+	report(0.98, "正在写入字幕")
+	job.Logf(ctx, job.LogInfo, "翻译完成，正在写入字幕")
 	s, err := l.storeText(w, e, text, ext, lang, "ai", beside)
 	if err != nil && s.ID == 0 {
 		return job.TaskResult{}, err
@@ -486,15 +501,28 @@ func (l *Library) translateCues(ctx context.Context, w Work, cues []subtitle.Cue
 	}
 	gloss := l.glossaryPairs(w.ID)
 	if len(gloss) == 0 && cfg.AutoGlossary {
-		if items, err := autoGlossary(ctx, cfg, lines, to); err == nil && len(items) > 0 {
+		job.Logf(ctx, job.LogInfo, "开始生成术语表，共 %d 条字幕", len(lines))
+		if progress != nil {
+			progress(0, len(lines))
+		}
+		items, err := autoGlossary(ctx, cfg, lines, to)
+		if err != nil {
+			job.Logf(ctx, job.LogWarn, "术语表生成失败，继续翻译：%v", err)
+		} else if len(items) > 0 {
 			var save []GlossaryItem
 			for _, g := range items {
 				save = append(save, GlossaryItem{Src: g[0], Dst: g[1]})
 			}
 			_ = l.SaveGlossary(w.ID, save)
 			gloss = items
+			job.Logf(ctx, job.LogInfo, "术语表已生成，%d 条", len(items))
+		} else {
+			job.Logf(ctx, job.LogInfo, "术语表为空，继续翻译")
 		}
+	} else if len(gloss) > 0 {
+		job.Logf(ctx, job.LogInfo, "使用已有术语表，%d 条", len(gloss))
 	}
+	job.Logf(ctx, job.LogInfo, "开始翻译 %d 条，目标 %s，每批 %d 条，并发 %d，超时 %d 秒", len(lines), LangLabel(to), cfg.BatchSize, cfg.Concurrency, int(cfg.RequestTimeout().Seconds()))
 	if to == "en" {
 		for i, g := range gloss {
 			if !hasHan(g[0]) && hasHan(g[1]) {

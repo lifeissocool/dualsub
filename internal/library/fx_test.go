@@ -114,7 +114,7 @@ func TestFxPresetsAndBesideIsolation(t *testing.T) {
 		Rule:       "auto",
 		PresetID:   "ai-emotion",
 		Beside:     true,
-	}, pv.Presets[5].Config, "情绪强调（AI）", nil, func(float64, string) {})
+	}, pv.Presets[5].Config, "情绪强调（AI）", "ai-emotion", nil, func(float64, string) {})
 	if err != nil {
 		t.Fatalf("fxEpisode failed: %v", err)
 	}
@@ -122,12 +122,12 @@ func TestFxPresetsAndBesideIsolation(t *testing.T) {
 		t.Fatalf("expected 1 AI call, got %d", aiCalls)
 	}
 
-	// Verify normal beside file still exists AND fx beside file ends with .fx.ass
+	// Verify normal beside file still exists AND fx beside file carries the preset id
 	reloadedNormal, err := l.getSub(normalSub.ID)
 	if err != nil || reloadedNormal.BesidePath == "" || !fileExists(reloadedNormal.BesidePath) {
 		t.Fatalf("normal beside subtitle was clobbered: %+v err=%v", reloadedNormal, err)
 	}
-	fxBeside := filepath.Join(mediaDir, "The.Bear.S01E01.chs-eng.fx.ass")
+	fxBeside := filepath.Join(mediaDir, "The.Bear.S01E01.chs-eng.fx.ai-emotion.ass")
 	if !fileExists(fxBeside) {
 		t.Fatalf("expected extra fx beside file %s, output=%s", fxBeside, fxRes.Output)
 	}
@@ -145,7 +145,7 @@ func TestFxPresetsAndBesideIsolation(t *testing.T) {
 	// 3. AI director (variety): different cache entry -> one more call; directive rendered into the .fx.ass.
 	dirRes, err := l.fxEpisode(context.Background(), ep, FxRequest{
 		EpisodeIDs: []int64{epID}, Lang: "any", Rule: "auto", PresetID: "variety-director", Beside: true,
-	}, pv.Presets[6].Config, "综艺导演（AI）", nil, func(float64, string) {})
+	}, pv.Presets[6].Config, "综艺导演（AI）", "variety-director", nil, func(float64, string) {})
 	if err != nil {
 		t.Fatalf("director fxEpisode failed: %v", err)
 	}
@@ -155,7 +155,8 @@ func TestFxPresetsAndBesideIsolation(t *testing.T) {
 	if !strings.Contains(dirRes.Message, "AI 导演") {
 		t.Fatalf("task message should summarise the director: %s", dirRes.Message)
 	}
-	dirContent, _ := os.ReadFile(fxBeside)
+	dirBeside := filepath.Join(mediaDir, "The.Bear.S01E01.chs-eng.fx.variety-director.ass")
+	dirContent, _ := os.ReadFile(dirBeside)
 	for _, want := range []string{`\frz-5`, `\3c&H007F3DFF`, `\bord5`, `\t(0,108,`} {
 		if !strings.Contains(string(dirContent), want) {
 			lib, _ := os.ReadFile(dirRes.Output)

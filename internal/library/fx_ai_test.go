@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
@@ -273,5 +274,71 @@ func TestFxOverviewRenderAndBatchKey(t *testing.T) {
 	}
 	if n := utf8.RuneCountInString(fxOverviewInput(long)); n > fxOverviewMaxInput+2000 {
 		t.Fatalf("overview input not bounded: %d runes", n)
+	}
+}
+
+// LM Studio rejects response_format json_object but still accepts enable_thinking.
+func TestChatWithDropsOnlyRejectedJSONMode(t *testing.T) {
+	var calls, rejected, keptThinking int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		body, _ := io.ReadAll(r.Body)
+		text := string(body)
+		if strings.Contains(text, `"response_format"`) {
+			atomic.AddInt32(&rejected, 1)
+			rw.WriteHeader(http.StatusBadRequest)
+			_, _ = rw.Write([]byte(`{"error":"'response_format.type' must be 'json_schema' or 'text'"}`))
+			return
+		}
+		if strings.Contains(text, `"enable_thinking":false`) {
+			atomic.AddInt32(&keptThinking, 1)
+		}
+		_, _ = rw.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{}"}}]}`))
+	}))
+	defer srv.Close()
+	cfg := AIConfig{BaseURL: srv.URL, Model: "lmstudio-model"}
+	for i := 0; i < 3; i++ {
+		if _, err := chatWith(context.Background(), cfg, "s", "u", chatOpts{JSON: true, MaxTokens: 100}); err != nil {
+			t.Fatalf("call %d failed: %v", i, err)
+		}
+	}
+	if calls != 4 || rejected != 1 || keptThinking != 3 {
+		t.Fatalf("calls=%d rejected=%d keptThinking=%d", calls, rejected, keptThinking)
+	}
+}
+
+func TestChatWithProbesRejectedJSONOnce(t *testing.T) {
+	var rejected int32
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"response_format"`) {
+			atomic.AddInt32(&rejected, 1)
+			rw.WriteHeader(http.StatusBadRequest)
+			_, _ = rw.Write([]byte(`{"error":"'response_format.type' must be 'json_schema' or 'text'"}`))
+			return
+		}
+		_, _ = rw.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"{}"}}]}`))
+	}))
+	defer srv.Close()
+	cfg := AIConfig{BaseURL: srv.URL, Model: "lmstudio-concurrent"}
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := chatWith(context.Background(), cfg, "s", "u", chatOpts{JSON: true, MaxTokens: 40})
+			errCh <- err
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rejected != 1 {
+		t.Fatalf("rejected probes = %d, want 1", rejected)
 	}
 }

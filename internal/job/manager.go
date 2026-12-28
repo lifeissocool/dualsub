@@ -555,6 +555,16 @@ func (m *Manager) broadcast(snap Snapshot) {
 		select {
 		case ch <- snap:
 		default:
+			// The subscriber is behind. Drop one stale snapshot so the latest
+			// progress, including the finished state, is not lost.
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- snap:
+			default:
+			}
 		}
 	}
 }

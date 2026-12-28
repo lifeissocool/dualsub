@@ -24,6 +24,7 @@ type AIConfig struct {
 	BatchSize     int     `json:"batchSize"`
 	Concurrency   int     `json:"concurrency"`
 	FxConcurrency int     `json:"fxConcurrency"` // AI subtitle effects; shared by all episodes of one task
+	TimeoutSec    int     `json:"timeoutSec"`    // per AI request; 0 means the default
 	Temperature   float64 `json:"temperature"`
 	AutoGlossary  bool    `json:"autoGlossary"`
 	Thinking      bool    `json:"thinking"` // false: ask hybrid models to skip reasoning (much faster)
@@ -137,6 +138,15 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	if s.AI.FxConcurrency > 16 {
 		s.AI.FxConcurrency = 16
 	}
+	if s.AI.TimeoutSec <= 0 {
+		s.AI.TimeoutSec = 180
+	}
+	if s.AI.TimeoutSec < 30 {
+		s.AI.TimeoutSec = 30
+	}
+	if s.AI.TimeoutSec > 3600 {
+		s.AI.TimeoutSec = 3600
+	}
 	if s.AI.Temperature < 0 || s.AI.Temperature > 1.5 {
 		s.AI.Temperature = 0.3
 	}
@@ -164,6 +174,7 @@ func defaultSettings() Settings {
 			BatchSize:     40,
 			Concurrency:   2,
 			FxConcurrency: 6,
+			TimeoutSec:    180,
 			Temperature:   0.3,
 			AutoGlossary:  true,
 		},
@@ -464,12 +475,16 @@ func (l *Library) besidePathFor(ep Episode, lang, ext string) string {
 	return base + "." + l.Settings().suffixFor(lang) + ext
 }
 
-func (l *Library) besideFxPathFor(ep Episode, lang, ext string) string {
+func (l *Library) besideFxPathFor(ep Episode, lang, slug, ext string) string {
 	if ep.VideoPath == "" {
 		return ""
 	}
 	base := strings.TrimSuffix(ep.VideoPath, filepath.Ext(ep.VideoPath))
-	return base + "." + l.Settings().suffixFor(lang) + ".fx" + ext
+	name := base + "." + l.Settings().suffixFor(lang) + ".fx"
+	if slug != "" {
+		name += "." + sanitizeFxSlug(slug)
+	}
+	return name + ext
 }
 
 func subtitleExt(name string) string {

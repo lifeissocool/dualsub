@@ -615,6 +615,8 @@ async function runTask(promise, msg) {
     closeModal();
     toast(msg || "已开始，进度见「任务」");
     renderLibrary();
+    renderTasks();
+    ensureJobPoll();
   } catch (err) {
     toast(err.message);
   }
@@ -936,7 +938,7 @@ function openMerge() {
         <div class="lb-slot-head"><strong>${which === "p" ? "主字幕" : "副字幕"}</strong>
           <select data-chg="slot" data-k="${which}.lang" style="width:auto" aria-label="${which === "p" ? "主字幕语言" : "副字幕语言"}">${langOptions(slot.lang)}</select></div>
         <select data-chg="slot" data-k="${which}.rule" aria-label="来源规则">
-          <option value="auto" ${slot.rule === "auto" ? "selected" : ""}>自动挑选（内封优先）</option>
+          <option value="auto" ${slot.rule === "auto" ? "selected" : ""}>自动挑选（外挂优先）</option>
           ${opts.map((o) => `<option value="${h(o.value)}" ${slot.rule === o.value ? "selected" : ""}>${h(o.label)} · ${o.count}/${n} 集</option>`).join("")}
         </select>
       </div>`;
@@ -974,9 +976,9 @@ function openMerge() {
 function openAI() {
   const st = L.settings || {};
   openModal(baseModal({
-    from: "en", mode: "bi", skip: true, plan: null, loading: true, gloss: [], glossDirty: false,
+    from: "en", mode: "bi", skip: true, rule: "auto", plan: null, loading: true, gloss: [], glossDirty: false,
     req() {
-      return { episodeIds: M.scope, from: M.from, rule: "auto", mode: M.mode, skipDone: M.skip, format: M.fmt, beside: M.beside };
+      return { episodeIds: M.scope, from: M.from, rule: M.rule || "auto", mode: M.mode, skipDone: M.skip, format: M.fmt, beside: M.beside };
     },
     async refresh() {
       M.loading = true; M.err = "";
@@ -1016,6 +1018,10 @@ function openAI() {
             <span class="lb-field">输出 <select data-chg="mset" data-k="mode"><option value="bi" ${M.mode === "bi" ? "selected" : ""}>双语（原文 + 译文）</option><option value="only" ${M.mode === "only" ? "selected" : ""}>只要译文</option></select></span>
             <label class="check"><input type="checkbox" data-chg="mplan" data-k="skip" ${M.skip ? "checked" : ""} /> 跳过已有双语的集</label>
             ${formatSelect()}
+            <span class="lb-field">翻译来源 <select data-chg="mplan" data-k="rule">
+              <option value="auto" ${!M.rule || M.rule === "auto" ? "selected" : ""}>自动挑选（外挂优先）</option>
+              ${(plan ? plan.options : []).map((o) => `<option value="${h(o.value)}" ${M.rule === o.value ? "selected" : ""}>${h(o.label)} · ${o.count}/${M.scope.length} 集</option>`).join("")}
+            </select></span>
           </div>
           ${M.loading && !plan ? `<div class="empty">正在生成计划…</div>` : `<div class="lb-table-wrap"><table><thead><tr><th>集</th><th>翻译来源</th><th>结果</th></tr></thead><tbody>${rows}</tbody></table></div>`}
           <div class="lb-pane">
@@ -2781,11 +2787,29 @@ function renderBadge() {
 }
 
 let refreshTimer = null;
+let jobPoll = null;
+function ensureJobPoll() {
+  if (jobPoll || !runningJobs().length) return;
+  jobPoll = setInterval(async () => {
+    if (!runningJobs().length) {
+      clearInterval(jobPoll);
+      jobPoll = null;
+      return;
+    }
+    try {
+      const d = await api("/api/jobs");
+      (d.jobs || []).forEach(onJob);
+    } catch (err) {
+      // The event stream remains the primary update path.
+    }
+  }, 1000);
+}
 function onJob(job) {
   const prev = L.jobs.get(job.id);
   L.jobs.set(job.id, job);
   renderBadge();
   renderTasks();
+  ensureJobPoll();
   const finished = ["done", "error", "cancelled"].includes(job.status);
   const progressed = prev && (prev.done !== job.done || (finished && prev.status !== job.status));
   if (progressed || (!prev && finished)) {
@@ -2848,6 +2872,7 @@ function fillSettings(st) {
   $("aiBatch").value = ai.batchSize || 40;
   $("aiConc").value = ai.concurrency || 2;
   $("aiFxConc").value = ai.fxConcurrency || 6;
+  $("aiTimeout").value = ai.timeoutSec || 180;
   $("aiAutoGloss").checked = !!ai.autoGlossary;
   $("aiThinking").checked = !!ai.thinking;
   $("setDevMode").checked = !!st.devMode;
@@ -2880,6 +2905,7 @@ function collectSettings() {
       batchSize: Number($("aiBatch").value) || 40,
       concurrency: Number($("aiConc").value) || 2,
       fxConcurrency: Number($("aiFxConc").value) || 6,
+      timeoutSec: Number($("aiTimeout").value) || 180,
       temperature: (st.ai && st.ai.temperature) || 0.3,
       autoGlossary: $("aiAutoGloss").checked,
       thinking: $("aiThinking").checked,
@@ -2924,7 +2950,7 @@ async function loadSettings() {
   loadFxPresets().catch(() => {});
 }
 
-["setShowQuick", "setBeside", "setNaming", "setConflict", "setFxConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiFxModel", "aiKey", "aiBatch", "aiConc", "aiFxConc", "aiAutoGloss", "aiThinking", "setDevMode"].forEach((id) => {
+["setShowQuick", "setBeside", "setNaming", "setConflict", "setFxConflict", "setPrimaryLang", "setSecondaryLang", "aiBase", "aiModel", "aiFxModel", "aiKey", "aiBatch", "aiConc", "aiFxConc", "aiTimeout", "aiAutoGloss", "aiThinking", "setDevMode"].forEach((id) => {
   $(id).addEventListener("change", saveSettingsSoon);
 });
 $("setDevMode").addEventListener("change", () => {
@@ -3246,7 +3272,7 @@ const ACT = {
     const e = L.drawer;
     const x = e && e.subs.find((s) => s.id === Number(id));
     if (!x) return;
-    runTask(libApi("/extract", { episodeIds: [e.id], langs: [x.lang], beside: (L.settings || {}).besideDefault !== false }), "开始提取");
+    runTask(libApi("/extract", { episodeIds: [e.id], subIds: [x.id], beside: (L.settings || {}).besideDefault !== false }), "开始提取");
   },
   async cancelJob(id) {
     try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { toast(err.message); }
@@ -3345,7 +3371,11 @@ document.addEventListener("change", (ev) => {
     case "type": L.type = val; loadWorks(true).catch((e) => toast(e.message)); break;
     case "sort": L.sort = val; loadWorks(true).catch((e) => toast(e.message)); break;
     case "mset": M[el.dataset.k] = val; drawModal(); break;
-    case "mplan": M[el.dataset.k] = val; M.refresh(); break;
+    case "mplan":
+      M[el.dataset.k] = val;
+      if (el.dataset.k === "from") M.rule = "auto";
+      M.refresh();
+      break;
     case "fdir": if (M && M.pickDir) M.pickDir(val); break;
     case "cacheSeason": if (M && M.setTarget) M.setTarget(M.workId, Number(val)); break;
     case "slot": {

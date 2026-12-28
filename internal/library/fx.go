@@ -368,29 +368,34 @@ type FxPreviewResult struct {
 	ASS     string                  `json:"ass"`
 }
 
-func (l *Library) resolveFxConfig(req FxRequest) (subtitle.FxConfig, string) {
+func (l *Library) resolveFxConfig(req FxRequest) (subtitle.FxConfig, string, string) {
 	label := strings.TrimSpace(req.PresetName)
+	slug := sanitizeFxSlug(req.PresetID)
+	if req.PresetID == "" {
+		slug = "custom"
+	}
 	if req.Config != nil {
 		if label == "" && req.PresetID != "" {
 			if p, ok := l.getFxPreset(req.PresetID); ok {
 				label = p.Name
+				slug = sanitizeFxSlug(p.ID)
 			}
 		}
 		if label == "" {
 			label = "自定义特效"
 		}
-		return req.Config.Normalize(), label
+		return req.Config.Normalize(), label, slug
 	}
 	if req.PresetID != "" {
 		if p, ok := l.getFxPreset(req.PresetID); ok {
 			if label == "" {
 				label = p.Name
 			}
-			return p.Config.Normalize(), label
+			return p.Config.Normalize(), label, sanitizeFxSlug(p.ID)
 		}
 	}
 	builtins := subtitle.BuiltinFxPresets(l.Settings().Style)
-	return builtins[0].Config.Normalize(), builtins[0].Name
+	return builtins[0].Config.Normalize(), builtins[0].Name, sanitizeFxSlug(builtins[0].ID)
 }
 
 func fxLangMatch(have, want string) int {
@@ -419,10 +424,10 @@ func fxLangMatch(have, want string) int {
 }
 
 func sortSubsForFx(subs []Sub) {
-	// Prefer existing merged/bilingual file subtitles over embedded tracks so extraction isn't needed unnecessarily.
+	// File subtitles beat embedded tracks. Existing bilingual files stay ahead of monolingual ones.
 	rank := map[string]int{
-		"merge": 0, "ai": 1, "local": 2, "beside": 3, "assrt": 4,
-		"opensubtitles": 5, "subdl": 6, "shooter": 7, "mkv": 8, "embedded": 9,
+		"merge": 0, "ai": 1, "beside": 2, "local": 3, "mkv": 4, "assrt": 5,
+		"opensubtitles": 6, "subdl": 7, "shooter": 8, "embedded": 9,
 	}
 	sort.SliceStable(subs, func(i, j int) bool {
 		ri, ok := rank[subs[i].Origin]
@@ -497,12 +502,7 @@ func fxRuleOptions(all map[int64][]Sub, wantLang string) []RuleOption {
 	for k, n := range counts {
 		out = append(out, RuleOption{Value: k, Label: labels[k], Count: n})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
-		}
-		return out[i].Value < out[j].Value
-	})
+	sortRuleOptions(out)
 	return out
 }
 
@@ -533,7 +533,7 @@ func (l *Library) FxPlan(req FxRequest) (FxPlanView, error) {
 	if err != nil {
 		return FxPlanView{}, err
 	}
-	cfg, _ := l.resolveFxConfig(req)
+	cfg, _, _ := l.resolveFxConfig(req)
 	st := l.Settings()
 	st.AI = st.AI.forFx()
 	batchSize := st.AI.BatchSize
@@ -609,7 +609,7 @@ func (l *Library) FxPlan(req FxRequest) (FxPlanView, error) {
 }
 
 func (l *Library) FxPreview(req FxRequest) (FxPreviewResult, error) {
-	cfg, _ := l.resolveFxConfig(req)
+	cfg, _, _ := l.resolveFxConfig(req)
 	st := l.Settings()
 	st.AI = st.AI.forFx()
 	var sampleCues []subtitle.Cue
@@ -659,7 +659,7 @@ func (l *Library) StartFx(req FxRequest) (job.Snapshot, error) {
 	if plan.Ready != "" {
 		return job.Snapshot{}, fmt.Errorf("%s", plan.Ready)
 	}
-	cfg, presetLabel := l.resolveFxConfig(req)
+	cfg, presetLabel, presetSlug := l.resolveFxConfig(req)
 	var eps []Episode
 	for _, r := range plan.Rows {
 		if r.Action == "fx" {
@@ -675,13 +675,13 @@ func (l *Library) StartFx(req FxRequest) (job.Snapshot, error) {
 	// one episode waits for its last batches.
 	sem := make(chan struct{}, max(1, l.Settings().AI.forFx().Concurrency))
 	return l.jobs.StartTaskN("特效字幕 · "+title, "fx", items, fxEpisodeWorkers, func(ctx context.Context, i int, report job.Report) (job.TaskResult, error) {
-		return l.fxEpisode(ctx, eps[i], req, cfg, presetLabel, sem, report)
+		return l.fxEpisode(ctx, eps[i], req, cfg, presetLabel, presetSlug, sem, report)
 	}, nil)
 }
 
 const fxEpisodeWorkers = 3
 
-func (l *Library) fxEpisode(ctx context.Context, e Episode, req FxRequest, cfg subtitle.FxConfig, presetLabel string, sem chan struct{}, report job.Report) (job.TaskResult, error) {
+func (l *Library) fxEpisode(ctx context.Context, e Episode, req FxRequest, cfg subtitle.FxConfig, presetLabel, presetSlug string, sem chan struct{}, report job.Report) (job.TaskResult, error) {
 	w, err := l.getWork(e.WorkID)
 	if err != nil {
 		return job.TaskResult{}, err
@@ -692,10 +692,12 @@ func (l *Library) fxEpisode(ctx context.Context, e Episode, req FxRequest, cfg s
 		return job.TaskResult{}, fmt.Errorf("找不到可用的源字幕")
 	}
 	report(0.02, "读取源字幕")
+	job.Logf(ctx, job.LogInfo, "特效来源：%s", brief(src).Label)
 	loaded, err := l.loadCues(ctx, e, []Sub{*src}, func(f float64) { report(f*0.2, "提取内封字幕") })
 	if err != nil {
 		return job.TaskResult{}, err
 	}
+	report(0.2, "源字幕已就绪")
 	cues := subtitle.PrepareFxCues(loaded[src.ID], isBilingual(src.Lang))
 	if len(cues) == 0 {
 		return job.TaskResult{}, fmt.Errorf("源字幕内容为空")
@@ -712,7 +714,7 @@ func (l *Library) fxEpisode(ctx context.Context, e Episode, req FxRequest, cfg s
 		report(0.6, "渲染 ASS 特效")
 	}
 	ass := subtitle.RenderFx(cues, notes, cfg)
-	saved, err := l.storeFxSub(w, e, ass, src.Lang, presetLabel, req.Beside)
+	saved, err := l.storeFxSub(w, e, ass, src.Lang, presetSlug, presetLabel, req.Beside)
 	if err != nil && saved.ID == 0 {
 		return job.TaskResult{}, err
 	}
@@ -736,8 +738,8 @@ func maxIntFx(a, b int) int {
 	return b
 }
 
-func (l *Library) storeFxSub(w Work, ep Episode, text, lang, presetLabel string, beside bool) (Sub, error) {
-	lib := l.libPathFor(w, ep, lang, "fx", ".ass")
+func (l *Library) storeFxSub(w Work, ep Episode, text, lang, presetSlug, presetLabel string, beside bool) (Sub, error) {
+	lib := l.fxLibPath(w, ep, lang, presetSlug)
 	if l.Settings().FxConflict != "overwrite" {
 		lib = l.freeLibPath(lib)
 	}

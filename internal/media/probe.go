@@ -22,8 +22,15 @@ func lookFFmpeg() (string, error) {
 
 const probeTimeout = 45 * time.Second
 
+// videoExt is the set of containers the library scan, folder browser and batch
+// processor treat as videos. MKV and WebM use the native subtitle extractor;
+// the others are probed and extracted with ffprobe/ffmpeg.
 var videoExt = map[string]bool{
 	".mkv": true, ".webm": true, ".mp4": true, ".m4v": true, ".mov": true,
+	".avi": true, ".ts": true, ".m2ts": true, ".mts": true,
+	".wmv": true, ".asf": true, ".flv": true, ".f4v": true,
+	".rm": true, ".rmvb": true,
+	".mpg": true, ".mpeg": true, ".vob": true, ".3gp": true, ".ogv": true,
 }
 
 func IsVideo(path string) bool {

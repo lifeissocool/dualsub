@@ -37,7 +37,8 @@ func (l *Library) PutBeside(id int64) (Sub, error) {
 	ext := strings.ToLower(filepath.Ext(s.LibPath))
 	target := l.besidePathFor(ep, s.Lang, ext)
 	if s.Origin == "fx" {
-		target = l.besideFxPathFor(ep, s.Lang, ext)
+		slug, _ := parseFxPath(s.LibPath)
+		target = l.besideFxPathFor(ep, s.Lang, slug, ext)
 	}
 	if s.BesidePath == target && fileExists(target) {
 		// Already ours: refresh the content in case the library file was regenerated.
@@ -587,7 +588,10 @@ func cuesText(cues []subtitle.Cue, style subtitle.Style) (string, string) {
 type ExtractRequest struct {
 	EpisodeIDs []int64  `json:"episodeIds"`
 	Langs      []string `json:"langs"`
-	Beside     bool     `json:"beside"`
+	// SubIDs, when set, extracts only those embedded tracks. The single-track button uses this
+	// so a video with two tracks of the same language does not extract both.
+	SubIDs []int64 `json:"subIds,omitempty"`
+	Beside bool    `json:"beside"`
 }
 
 func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
@@ -606,13 +610,7 @@ func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
 			return job.TaskResult{Skipped: true, Message: "视频缺失，跳过"}, nil
 		}
 		subs, _ := l.subsWhere("episode_id=? AND kind='embedded' AND bitmap=0", ep.ID)
-		var picked []Sub
-		for _, s := range subs {
-			fam := langFamily(s.Lang)
-			if len(want) == 0 || want[fam] || want[s.Lang] || (want["other"] && fam != "bi" && fam != "zh" && fam != "en") {
-				picked = append(picked, s)
-			}
-		}
+		picked := pickExtractSubs(subs, want, req.SubIDs)
 		if len(picked) == 0 {
 			return job.TaskResult{Skipped: true, Message: "没有匹配的内封文本字幕"}, nil
 		}
@@ -621,10 +619,12 @@ func (l *Library) StartExtract(req ExtractRequest) (job.Snapshot, error) {
 			nums[j] = s.TrackNo
 		}
 		report(0, "正在提取")
+		job.Logf(ctx, job.LogInfo, "开始提取内封字幕，轨道 %v", nums)
 		cues, err := media.ExtractTracks(ctx, ep.VideoPath, nums, func(p float64) { report(p*0.95, "正在提取") })
 		if err != nil {
 			return job.TaskResult{}, err
 		}
+		job.Logf(ctx, job.LogInfo, "内封字幕提取完成，%d 条轨道", len(nums))
 		w, _ := l.getWork(ep.WorkID)
 		langSeen := map[string]int{}
 		var outs []string
@@ -702,6 +702,7 @@ func (l *Library) loadCues(ctx context.Context, ep Episode, subs []Sub, report f
 			return nil, fmt.Errorf("字幕为空或格式无法解析: %s", filepath.Base(p))
 		}
 		out[s.ID] = cues
+		job.Logf(ctx, job.LogInfo, "已读取字幕 %s，%d 条", filepath.Base(p), len(cues))
 	}
 	if len(embedded) > 0 {
 		if ep.Missing || ep.VideoPath == "" {
@@ -715,19 +716,51 @@ func (l *Library) loadCues(ctx context.Context, ep Episode, subs []Sub, report f
 				seen[s.TrackNo] = true
 			}
 		}
+		job.Logf(ctx, job.LogInfo, "开始提取内封字幕，轨道 %v", nums)
 		cues, err := media.ExtractTracks(ctx, ep.VideoPath, nums, report)
 		if err != nil {
 			return nil, err
 		}
 		for _, s := range embedded {
 			out[s.ID] = cues[s.TrackNo]
+			job.Logf(ctx, job.LogInfo, "内封字幕提取完成：轨道 %d，%d 条", s.TrackNo, len(cues[s.TrackNo]))
 		}
 	}
 	return out, nil
 }
 
+// pickExtractSubs selects embedded text tracks. Explicit subtitle ids win over the language filter.
+func pickExtractSubs(subs []Sub, wantLang map[string]bool, subIDs []int64) []Sub {
+	if len(subIDs) > 0 {
+		wantID := map[int64]bool{}
+		for _, id := range subIDs {
+			wantID[id] = true
+		}
+		var picked []Sub
+		for _, s := range subs {
+			if wantID[s.ID] && s.Kind == "embedded" && !s.Bitmap {
+				picked = append(picked, s)
+			}
+		}
+		return picked
+	}
+	var picked []Sub
+	for _, s := range subs {
+		if s.Kind != "embedded" || s.Bitmap {
+			continue
+		}
+		fam := langFamily(s.Lang)
+		if len(wantLang) == 0 || wantLang[fam] || wantLang[s.Lang] || (wantLang["other"] && fam != "bi" && fam != "zh" && fam != "en") {
+			picked = append(picked, s)
+		}
+	}
+	return picked
+}
+
 func sortSubsForAuto(subs []Sub) {
-	rank := map[string]int{"embedded": 0, "mkv": 1, "beside": 2, "local": 3, "assrt": 4, "opensubtitles": 5, "subdl": 6, "shooter": 7, "merge": 8, "ai": 9, "fx": 10}
+	// File subtitles beat embedded tracks: an extracted or imported file is already usable,
+	// and re-reading the video is unnecessary. Merge and FX are excluded before this sort.
+	rank := map[string]int{"beside": 0, "local": 1, "mkv": 2, "assrt": 3, "opensubtitles": 4, "subdl": 5, "shooter": 6, "ai": 7, "embedded": 8, "merge": 9, "fx": 10}
 	sort.SliceStable(subs, func(i, j int) bool {
 		ri, ok := rank[subs[i].Origin]
 		if !ok {
