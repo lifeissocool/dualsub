@@ -194,6 +194,57 @@ func TestPickSubAuto(t *testing.T) {
 	}
 }
 
+func TestDefaultConflictSkipsExistingBesideFile(t *testing.T) {
+	s := defaultSettings().normalize("/lib", nil)
+	if s.Conflict != "skip" {
+		t.Fatalf("default conflict = %s", s.Conflict)
+	}
+	s.Conflict = ""
+	if got := s.normalize("/lib", nil).Conflict; got != "skip" {
+		t.Fatalf("empty conflict = %s", got)
+	}
+}
+
+func TestAdoptSkipConflictDefaultOnce(t *testing.T) {
+	dir := t.TempDir()
+	l, err := Open(dir, []string{dir}, nil, func() online.Config { return online.Config{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := l.Settings()
+	st.Conflict = "overwrite"
+	if _, err := l.SaveSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.db.Exec("DELETE FROM settings WHERE key='conflictDefault'"); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	l, err = Open(dir, []string{dir}, nil, func() online.Config { return online.Config{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Settings().Conflict; got != "skip" {
+		t.Fatalf("migrated conflict = %s", got)
+	}
+	st = l.Settings()
+	st.Conflict = "overwrite"
+	if _, err := l.SaveSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+
+	l, err = Open(dir, []string{dir}, nil, func() online.Config { return online.Config{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if got := l.Settings().Conflict; got != "overwrite" {
+		t.Fatalf("explicit overwrite was reset to %s", got)
+	}
+}
+
 func TestAITimeoutNormalize(t *testing.T) {
 	s := defaultSettings()
 	if s.AI.TimeoutSec != 180 {

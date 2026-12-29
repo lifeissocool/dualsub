@@ -2,6 +2,10 @@
 
 面向 NAS 的双语字幕工具。扫描字幕轨、提取字幕并合并为双语字幕。
 
+使用前请阅读 [使用说明](docs/使用说明.md) 和 [免责声明](docs/免责声明.md)。本软件会读取视频与字幕，并写入、覆盖或删除字幕文件。
+
+本项目采用 [Apache License 2.0](LICENSE)。版权与许可见 [NOTICE](NOTICE)。
+
 ## 工作方式
 
 - **扫描**：优先使用 `ffprobe` 读取字幕轨；没有 `ffprobe` 时回退 `ffmpeg -i`。带超时，单个文件失败不影响其他文件。
@@ -215,3 +219,11 @@ GOOS=linux GOARCH=arm64 go build -o dist/dualsub-linux-arm64 .
 | `DUALSUB_OPENSUBTITLES_USER` | 空 | OpenSubtitles 用户名，可选 |
 | `DUALSUB_OPENSUBTITLES_PASSWORD` | 空 | OpenSubtitles 密码，可选 |
 | `DUALSUB_SUBDL_KEY` | 空 | SubDL API Key |
+
+## 使用限制、免责声明与许可
+
+- 功能范围、文件写入方式和当前限制见 [使用说明](docs/使用说明.md)。
+- 数据操作、第三方服务和 AI 生成内容的责任边界见 [免责声明](docs/免责声明.md)。
+- 本项目以 Apache License 2.0 开源，全文见 [LICENSE](LICENSE)，版权声明见 [NOTICE](NOTICE)。
+
+Apache License 2.0 允许使用、修改和分发，并包含明确的专利授权，适合需要对接模型和外部接口的项目。再分发时请保留许可证和版权声明；修改过的文件需要注明已做更改。软件按现状提供，不附带担保。

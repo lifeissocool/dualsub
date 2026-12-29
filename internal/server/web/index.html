@@ -172,11 +172,12 @@
             </label>
             <label class="lb-f">视频旁已有同名文件时
               <select id="setConflict">
-                <option value="overwrite">覆盖</option>
+                <option value="skip">跳过，保留原文件</option>
                 <option value="rename">保留两份（自动编号）</option>
-                <option value="skip">跳过</option>
+                <option value="overwrite">覆盖原文件</option>
               </select>
             </label>
+            <p class="muted">默认跳过。选择覆盖后，放到视频旁或批量写入前会再确认一次。</p>
             <label class="lb-f">特效字幕已有同名文件时（字幕库和视频旁）
               <select id="setFxConflict">
                 <option value="rename">保留旧的，新的另存编号（.fx.预设.2.ass）</option>

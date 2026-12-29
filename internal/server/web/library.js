@@ -146,8 +146,29 @@ function subChip(x) {
   const src = x.kind === "embedded" ? "内封" : x.originLabel;
   return `<span class="lb-subchip ${cls}" title="${h(x.name)}">${h(langShort(x.lang))} · ${h(src)}${x.bitmap ? " · 图形" : ""}${x.beside ? `<i class="lb-pin">视频旁</i>` : ""}</span>`;
 }
+function besideConflictText(fx) {
+  const st = L.settings || {};
+  if (fx) {
+    return (st.fxConflict || "rename") === "overwrite"
+      ? "同名特效文件会覆盖旧文件，开始前会再确认。"
+      : "同名特效文件会保留旧文件，新文件另存编号。";
+  }
+  const mode = st.conflict || "skip";
+  if (mode === "overwrite") return "视频旁已有同名文件时会覆盖原文件，开始前会再确认。";
+  if (mode === "rename") return "视频旁已有同名文件时会另存一份。";
+  return "视频旁已有同名文件时会跳过，原文件保持不变。";
+}
 function besideOption() {
-  return `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（按视频名命名）</label>`;
+  return `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（按视频名命名）</label><span class="muted">${h(besideConflictText(false))} 字幕库里的同名文件会更新为这次结果。</span>`;
+}
+function confirmBesideWrite(beside, fx) {
+  const st = L.settings || {};
+  const overwrite = fx ? (st.fxConflict || "rename") === "overwrite" : (st.conflict || "skip") === "overwrite";
+  if (!beside || !overwrite) return true;
+  const msg = fx
+    ? "当前设置会覆盖已有的同名特效字幕。确定继续？"
+    : "当前设置会覆盖视频旁已有的同名文件。确定继续？";
+  return confirm(msg);
 }
 function formatSelect() {
   return `<span class="lb-field">输出 <select data-chg="mset" data-k="fmt"><option value="srt" ${M.fmt === "srt" ? "selected" : ""}>SRT</option><option value="ass" ${M.fmt === "ass" ? "selected" : ""}>ASS</option></select></span>`;
@@ -683,6 +704,7 @@ function openExtract() {
     },
     run() {
       const langs = Object.keys(M.langs).filter((k) => M.langs[k]);
+      if (!confirmBesideWrite(M.beside, false)) return;
       runTask(libApi("/extract", { episodeIds: M.scope, langs, beside: M.beside }), "开始提取内封字幕");
     },
   }));
@@ -744,6 +766,7 @@ function packPane() {
 
 function applyPack() {
   if (!M.pack) return;
+  if (!confirmBesideWrite(M.beside, false)) return;
   const body = { packId: M.pack.id, version: M.ver, episodeIds: M.scope, beside: M.beside };
   if (M.kind !== "online" && M.vers) body.versions = [...M.vers];
   runTask(libApi("/pack/apply", body), `开始入库 ${M.count} 个字幕`);
@@ -966,6 +989,7 @@ function openMerge() {
       };
     },
     run() {
+      if (!confirmBesideWrite(M.beside, false)) return;
       runTask(libApi("/merge/run", M.req()), `开始合并 ${M.n} 集`);
     },
   }));
@@ -1033,6 +1057,7 @@ function openAI() {
       };
     },
     async run() {
+      if (!confirmBesideWrite(M.beside, false)) return;
       try {
         if (M.glossDirty) await saveGlossary(M.gloss);
       } catch (err) {
@@ -1634,11 +1659,13 @@ async function openFx(opts = {}) {
             <div class="lb-table-wrap" style="margin-top:6px"><table><thead><tr><th>集</th><th>选中源字幕</th><th>操作</th></tr></thead><tbody>${epRows}</tbody></table></div>
           </details>`,
         foot: `<label class="check"><input type="checkbox" data-chg="mset" data-k="beside" ${M.beside ? "checked" : ""} /> 同时放到视频旁（额外保存为 .fx.ass，不替换普通字幕）</label>
+          <span class="muted">${h(besideConflictText(true))}</span>
           <span class="lb-spacer"></span>
           <button class="primary" data-act="mrun" ${n && !M.loading && !(M.cfg.useAI && plan && plan.ready) ? "" : "disabled"}>生成特效字幕（${n} 集）</button>`,
       };
     },
     run() {
+      if (!confirmBesideWrite(M.beside, true)) return;
       runTask(libApi("/fx/run", M.req()), `开始生成特效字幕（${M.n} 集）`);
     },
   }));
@@ -1700,6 +1727,7 @@ function openFxImportModal() {
       };
     },
     async run() {
+      if (M.conflict === "overwrite" && !confirm("同名自定义预设将被覆盖。确定继续？")) return;
       try {
         const res = await libApi("/fx/presets/import", { json: M.json, dryRun: false, conflict: M.conflict });
         await loadFxPresets();
@@ -1995,6 +2023,7 @@ function openOneClick() {
       };
     },
     run() {
+      if (!confirmBesideWrite(M.beside, false)) return;
       runTask(libApi("/oneclick/run", M.req()), `开始处理 ${M.todo} 集`);
     },
   }));
@@ -3199,6 +3228,7 @@ const ACT = {
     ACT[act]();
   },
   async besideOn(id) {
+    if (!confirmBesideWrite(true, false)) return;
     try { const s = await libApi(`/subs/${id}/beside`, {}); toast(`已放到视频旁：${s.besidePath.split("/").pop()}`); refreshLibrary(); } catch (err) { toast(err.message); }
   },
   async besideOff(id) {
@@ -3272,7 +3302,9 @@ const ACT = {
     const e = L.drawer;
     const x = e && e.subs.find((s) => s.id === Number(id));
     if (!x) return;
-    runTask(libApi("/extract", { episodeIds: [e.id], subIds: [x.id], beside: (L.settings || {}).besideDefault !== false }), "开始提取");
+    const beside = (L.settings || {}).besideDefault !== false;
+    if (!confirmBesideWrite(beside, false)) return;
+    runTask(libApi("/extract", { episodeIds: [e.id], subIds: [x.id], beside }), "开始提取");
   },
   async cancelJob(id) {
     try { await api(`/api/jobs/${id}/cancel`, { method: "POST" }); } catch (err) { toast(err.message); }

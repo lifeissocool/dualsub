@@ -98,7 +98,7 @@ func (s Settings) normalize(defaultRoot string, defaultMedia []string) Settings 
 	switch s.Conflict {
 	case "overwrite", "rename", "skip":
 	default:
-		s.Conflict = "overwrite"
+		s.Conflict = "skip"
 	}
 	if s.FxConflict != "overwrite" {
 		s.FxConflict = "rename"
@@ -163,7 +163,7 @@ func defaultSettings() Settings {
 	return Settings{
 		BesideDefault: true,
 		Naming:        "code",
-		Conflict:      "overwrite",
+		Conflict:      "skip",
 		FxConflict:    "rename",
 		PrimaryLang:   "chs",
 		SecondaryLang: "eng",
@@ -228,12 +228,28 @@ func Open(configDir string, roots []string, jobs *job.Manager, onlineCfg func() 
 		_ = json.Unmarshal([]byte(raw), &l.settings)
 	}
 	l.settings = l.settings.normalize(def, roots)
+	l.adoptSkipConflictDefault()
 	l.importLegacyPacks()
 	l.initFxPresets()
 	return l, nil
 }
 
 func (l *Library) Close() error { return l.db.Close() }
+
+// adoptSkipConflictDefault moves the old built-in beside-file policy from overwrite to skip once.
+// A later explicit choice of overwrite is kept, because the marker is already stored.
+func (l *Library) adoptSkipConflictDefault() {
+	var marker string
+	if err := l.db.QueryRow("SELECT value FROM settings WHERE key='conflictDefault'").Scan(&marker); err == nil && marker == "skip" {
+		return
+	}
+	if l.settings.Conflict == "overwrite" {
+		l.settings.Conflict = "skip"
+		raw, _ := json.Marshal(l.settings)
+		_, _ = l.db.Exec("INSERT INTO settings(key, value) VALUES('settings', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", string(raw))
+	}
+	_, _ = l.db.Exec("INSERT INTO settings(key, value) VALUES('conflictDefault', 'skip') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+}
 
 func (l *Library) Settings() Settings {
 	l.mu.Lock()
